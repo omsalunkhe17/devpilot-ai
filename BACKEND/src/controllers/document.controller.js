@@ -1,24 +1,28 @@
 
 import pdfParse from "pdf-parse/lib/pdf-parse.js";
+
 import workspaceModel from "../models/workspace.model.js";
 import documentModel from "../models/document.model.js";
+
 import splitTextIntoChunks from "../utils/textSplitter.js";
 import generateDocumentEmbeddings from "../services/documentEmbedding.service.js";
 import storeDocumentChunks from "../services/vectorStore.service.js";
 
+import documentQueue from "../queues/document.queue.js";
+
+// 1. Upload document and enqueue indexing
 export const uploadDocument = async (req, res) => {
+    let document;
+
     try {
-        // 1. Check whether a file was uploaded
         if (!req.file) {
             return res.status(400).json({
                 message: "Please upload a PDF file"
             });
         }
 
-        // 2. Get workspace ID from the URL
         const { workspaceId } = req.params;
 
-        // 3. Verify that this workspace belongs to the logged-in user
         const workspace = await workspaceModel.findOne({
             _id: workspaceId,
             owner: req.user.userId
@@ -30,7 +34,6 @@ export const uploadDocument = async (req, res) => {
             });
         }
 
-        // 4. Extract text from the PDF buffer in RAM
         const pdfData = await pdfParse(req.file.buffer);
         const extractedText = pdfData.text.trim();
 
@@ -40,42 +43,66 @@ export const uploadDocument = async (req, res) => {
             });
         }
 
-        // 5. Save document metadata and extracted text in MongoDB
-        const document = await documentModel.create({
+        document = await documentModel.create({
             name: req.file.originalname,
             workspace: workspace._id,
             owner: req.user.userId,
             status: "completed",
+            embeddingStatus: "pending",
             extractedText
         });
 
-        // 6. Send a successful response
+        try {
+            await documentQueue.add(
+                "embed-document",
+                {
+                    documentId: String(document._id)
+                },
+                {
+                    jobId: `index-${document._id}`
+                }
+            );
+        } catch (queueError) {
+            document.embeddingStatus = "failed";
+            await document.save();
+
+            console.error("Queue insertion error:", queueError);
+
+            return res.status(503).json({
+                message: "Document uploaded, but indexing could not be scheduled",
+                documentId: String(document._id),
+                embeddingStatus: document.embeddingStatus
+            });
+        }
+
         return res.status(201).json({
-            message: "Document uploaded successfully",
+            message: "Document uploaded and indexing queued",
             document: {
                 _id: document._id,
                 name: document.name,
                 workspace: document.workspace,
                 status: document.status,
+                embeddingStatus: document.embeddingStatus,
                 createdAt: document.createdAt
             }
         });
+
     } catch (error) {
-        console.error("Document upload error:", error.message);
+        console.error("Document upload error:", error);
 
         return res.status(500).json({
-            message: "Failed to upload document"
+            message: "Failed to upload document",
+            documentId: document ? String(document._id) : undefined
         });
     }
 };
 
 
-
+// 2. Get documents belonging to a workspace
 export const getWorkspaceDocuments = async (req, res) => {
     try {
         const { workspaceId } = req.params;
 
-        // Verify that the workspace belongs to the logged-in user
         const workspace = await workspaceModel.findOne({
             _id: workspaceId,
             owner: req.user.userId
@@ -87,7 +114,6 @@ export const getWorkspaceDocuments = async (req, res) => {
             });
         }
 
-        // Fetch documents belonging to this workspace and user
         const documents = await documentModel
             .find({
                 workspace: workspace._id,
@@ -99,6 +125,7 @@ export const getWorkspaceDocuments = async (req, res) => {
         return res.status(200).json({
             documents
         });
+
     } catch (error) {
         if (error.name === "CastError") {
             return res.status(400).json({
@@ -106,7 +133,7 @@ export const getWorkspaceDocuments = async (req, res) => {
             });
         }
 
-        console.error("Fetch documents error:", error.message);
+        console.error("Fetch documents error:", error);
 
         return res.status(500).json({
             message: "Failed to fetch documents"
@@ -115,11 +142,11 @@ export const getWorkspaceDocuments = async (req, res) => {
 };
 
 
+// 3. Test document chunking
 export const testDocumentChunking = async (req, res) => {
     try {
         const { documentId } = req.params;
 
-        // 1. Find the document owned by the logged-in user
         const document = await documentModel.findOne({
             _id: documentId,
             owner: req.user.userId
@@ -131,25 +158,23 @@ export const testDocumentChunking = async (req, res) => {
             });
         }
 
-        // 2. Get the extracted text saved in MongoDB
-        const extractedText = document.extractedText;
-
-        if (!extractedText) {
+        if (!document.extractedText?.trim()) {
             return res.status(400).json({
                 message: "No extracted text available"
             });
         }
 
-        // 3. Split the extracted text into chunks
-        const chunks = await splitTextIntoChunks(extractedText);
+        const chunks = await splitTextIntoChunks(
+            document.extractedText
+        );
 
-        // 4. Return the chunks for testing
         return res.status(200).json({
             message: "Document chunked successfully",
             documentName: document.name,
             totalChunks: chunks.length,
             chunks
         });
+
     } catch (error) {
         if (error.name === "CastError") {
             return res.status(400).json({
@@ -157,7 +182,7 @@ export const testDocumentChunking = async (req, res) => {
             });
         }
 
-        console.error("Document chunking error:", error.message);
+        console.error("Document chunking error:", error);
 
         return res.status(500).json({
             message: "Failed to chunk document"
@@ -165,12 +190,15 @@ export const testDocumentChunking = async (req, res) => {
     }
 };
 
+
+// 4. Manual embedding endpoint (useful for re-indexing)
 export const embedDocument = async (req, res) => {
+    let document;
+
     try {
         const { documentId } = req.params;
 
-        // 1. Find document owned by logged-in user
-        const document = await documentModel.findOne({
+        document = await documentModel.findOne({
             _id: documentId,
             owner: req.user.userId
         });
@@ -181,30 +209,33 @@ export const embedDocument = async (req, res) => {
             });
         }
 
-        // 2. Ensure extracted text exists
         if (!document.extractedText?.trim()) {
             return res.status(400).json({
                 message: "No extracted text available"
             });
         }
 
-        // 3. Generate embeddings for document chunks
+        document.embeddingStatus = "processing";
+        await document.save();
+
         const chunks = await generateDocumentEmbeddings(
             document.extractedText
         );
 
-        // 4. Store embedded chunks in Pinecone
         const result = await storeDocumentChunks({
             documentId: document._id,
             workspaceId: document.workspace,
             chunks
         });
 
-        // 5. Send success response
+        document.embeddingStatus = "completed";
+        await document.save();
+
         return res.status(200).json({
             message: "Document embedded and stored successfully",
             documentId: document._id,
             workspaceId: document.workspace,
+            embeddingStatus: document.embeddingStatus,
             totalChunks: chunks.length,
             storedCount: result.storedCount
         });
@@ -223,4 +254,3 @@ export const embedDocument = async (req, res) => {
         });
     }
 };
-
