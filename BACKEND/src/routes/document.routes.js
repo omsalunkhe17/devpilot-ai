@@ -3,7 +3,8 @@ import express from "express";
 import {
     uploadDocument,
     getWorkspaceDocuments,
-    testDocumentChunking
+    testDocumentChunking,
+    embedDocument
 } from "../controllers/document.controller.js";
 
 import upload from "../middleware/upload.middleware.js";
@@ -25,7 +26,14 @@ router.get(
     getWorkspaceDocuments
 );
 
-// 3. Upload a document
+// 3. Generate embeddings and store document chunks in Pinecone
+router.post(
+    "/:documentId/embed",
+    authUser,
+    embedDocument
+);
+
+// 4. Upload a document
 router.post(
     "/:workspaceId",
     authUser,

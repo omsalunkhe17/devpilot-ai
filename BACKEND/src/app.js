@@ -6,7 +6,7 @@ import testRouter from "./routes/test.routes.js"
 import authRouter from "./routes/auth.routes.js";
 import workspaceRouter from "./routes/workspace.routes.js";
 import documentRouter from "./routes/document.routes.js";
-
+import aiRoutes from "./routes/ai.routes.js";
 
 const app = express();
 
@@ -22,5 +22,6 @@ app.use("/api/test", testRouter);
 app.use("/api/auth", authRouter);
 app.use("/api/workspaces", workspaceRouter);
 app.use("/api/documents", documentRouter);
+app.use("/api/ai", aiRoutes);
 
 export default app;
