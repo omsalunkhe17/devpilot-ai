@@ -20,4 +20,39 @@ const documentQueue = new Queue("document-indexing", {
     }
 });
 
+export const enqueueDocumentIndexing = async (documentId) => {
+    const id = String(documentId);
+    const jobId = `index-${id}`;
+    const existingJob = await documentQueue.getJob(jobId);
+
+    if (existingJob) {
+        const state = await existingJob.getState();
+
+        if (state === "failed") {
+            await existingJob.retry("failed", {
+                resetAttemptsMade: true,
+                resetAttemptsStarted: true
+            });
+            return existingJob;
+        }
+
+        if (state === "completed") {
+            await existingJob.remove();
+        } else {
+            // Avoid enqueueing duplicate jobs when already waiting, active, or delayed
+            return existingJob;
+        }
+    }
+
+    return documentQueue.add(
+        "embed-document",
+        {
+            documentId: id
+        },
+        {
+            jobId
+        }
+    );
+};
+
 export default documentQueue;

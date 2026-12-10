@@ -8,7 +8,11 @@ import splitTextIntoChunks from "../utils/textSplitter.js";
 import generateDocumentEmbeddings from "../services/documentEmbedding.service.js";
 import storeDocumentChunks from "../services/vectorStore.service.js";
 
+import deleteDocumentVectors from "../services/deleteDocumentVectors.service.js";
+import removeDocumentJob from "../queues/removeDocumentJob.js";
 import documentQueue from "../queues/document.queue.js";
+
+import { enqueueDocumentIndexing } from "../queues/document.queue.js";
 
 // 1. Upload document and enqueue indexing
 export const uploadDocument = async (req, res) => {
@@ -53,15 +57,7 @@ export const uploadDocument = async (req, res) => {
         });
 
         try {
-            await documentQueue.add(
-                "embed-document",
-                {
-                    documentId: String(document._id)
-                },
-                {
-                    jobId: `index-${document._id}`
-                }
-            );
+            await enqueueDocumentIndexing(document._id);
         } catch (queueError) {
             document.embeddingStatus = "failed";
             await document.save();
@@ -251,6 +247,177 @@ export const embedDocument = async (req, res) => {
 
         return res.status(500).json({
             message: "Failed to embed document"
+        });
+    }
+};
+
+
+// 5. Retry failed document indexing
+export const retryDocumentIndexing = async (req, res) => {
+    try {
+        const { documentId } = req.params;
+
+        const existingDocument = await documentModel.findOne({
+            _id: documentId,
+            owner: req.user.userId
+        });
+
+        if (!existingDocument) {
+            return res.status(404).json({
+                message: "Document not found"
+            });
+        }
+
+        if (existingDocument.embeddingStatus !== "failed") {
+            return res.status(409).json({
+                message: "Only failed documents can be retried",
+                embeddingStatus: existingDocument.embeddingStatus
+            });
+        }
+
+        if (!existingDocument.extractedText?.trim()) {
+            return res.status(400).json({
+                message: "No extracted text available"
+            });
+        }
+
+        const document = await documentModel
+            .findOneAndUpdate(
+                {
+                    _id: documentId,
+                    owner: req.user.userId,
+                    embeddingStatus: "failed"
+                },
+                {
+                    $set: { embeddingStatus: "pending" }
+                },
+                {
+                    new: true
+                }
+            )
+            .select("-extractedText");
+
+        if (!document) {
+            return res.status(409).json({
+                message: "Document indexing retry is already in progress or status changed"
+            });
+        }
+
+        try {
+            await enqueueDocumentIndexing(document._id);
+        } catch (queueError) {
+            try {
+                await documentModel.findOneAndUpdate(
+                    {
+                        _id: document._id,
+                        embeddingStatus: "pending"
+                    },
+                    {
+                        $set: { embeddingStatus: "failed" }
+                    }
+                );
+            } catch (revertError) {
+                console.error(
+                    "Failed to revert document status after queue error:",
+                    revertError
+                );
+            }
+
+            console.error("Queue retry error:", queueError);
+
+            return res.status(503).json({
+                message: "Failed to schedule document indexing retry",
+                documentId: String(document._id),
+                embeddingStatus: "failed"
+            });
+        }
+
+        return res.status(200).json({
+            message: "Document indexing retry queued",
+            document: {
+                _id: document._id,
+                name: document.name,
+                workspace: document.workspace,
+                status: document.status,
+                embeddingStatus: document.embeddingStatus,
+                createdAt: document.createdAt
+            }
+        });
+
+    } catch (error) {
+        if (error.name === "CastError") {
+            return res.status(400).json({
+                message: "Invalid document ID"
+            });
+        }
+
+        console.error("Document retry error:", error);
+
+        return res.status(500).json({
+            message: "Failed to retry document indexing"
+        });
+    }
+};
+
+// 6. Delete document
+export const deleteDocument = async (req, res) => {
+    try {
+        const { documentId } = req.params;
+
+        const document = await documentModel.findOne({
+            _id: documentId,
+            owner: req.user.userId
+        });
+
+        if (!document) {
+            return res.status(404).json({
+                message: "Document not found"
+            });
+        }
+
+        const jobId = `index-${String(documentId)}`;
+        const job = await documentQueue.getJob(jobId);
+
+        if (job) {
+            const state = await job.getState();
+
+            if (state === "active") {
+                return res.status(409).json({
+                    message: "Cannot delete document while indexing is in progress"
+                });
+            }
+        }
+
+        const jobRemoval = await removeDocumentJob(documentId);
+
+        if (jobRemoval.state === "active") {
+            return res.status(409).json({
+                message: "Cannot delete document while indexing is in progress"
+            });
+        }
+
+        await deleteDocumentVectors(documentId);
+
+        await documentModel.deleteOne({
+            _id: document._id,
+            owner: req.user.userId
+        });
+
+        return res.status(200).json({
+            message: "Document and its indexed vectors deleted successfully"
+        });
+
+    } catch (error) {
+        if (error.name === "CastError") {
+            return res.status(400).json({
+                message: "Invalid document ID"
+            });
+        }
+
+        console.error("Document deletion error:", error);
+
+        return res.status(500).json({
+            message: "Failed to delete document"
         });
     }
 };

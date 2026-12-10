@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import api from "../../services/api.js";
 
@@ -18,12 +19,23 @@ function WorkspacePage() {
   const [uploadError, setUploadError] = useState("");
   const [uploadSuccess, setUploadSuccess] = useState("");
 
+  const [retryingIds, setRetryingIds] = useState({});
+  const [retryError, setRetryError] = useState("");
+  const [retrySuccess, setRetrySuccess] = useState("");
+  const retryingRef = useRef(new Set());
+
+  const [deletingIds, setDeletingIds] = useState({});
+  const [deleteError, setDeleteError] = useState("");
+  const [deleteSuccess, setDeleteSuccess] = useState("");
+
   // Fetch workspace details
   useEffect(() => {
     const fetchWorkspace = async () => {
       try {
         setLoading(true);
         setError("");
+        setRetryError("");
+        setRetrySuccess("");
 
         const response = await api.get(`/workspaces/${workspaceId}`);
 
@@ -131,6 +143,87 @@ function WorkspacePage() {
     }
   };
 
+  // Handle retrying failed document indexing
+  const handleRetry = async (documentId) => {
+    if (retryingRef.current.has(documentId)) {
+      return;
+    }
+
+    retryingRef.current.add(documentId);
+    setRetryingIds((prev) => ({ ...prev, [documentId]: true }));
+    setRetryError("");
+    setRetrySuccess("");
+
+    try {
+      const response = await api.post(`/documents/${documentId}/retry`);
+      const updatedDocument = response.data?.document;
+
+      if (updatedDocument) {
+        setDocuments((prev) =>
+          prev.map((doc) =>
+            doc._id === documentId
+              ? { ...doc, embeddingStatus: updatedDocument.embeddingStatus }
+              : doc,
+          ),
+        );
+      }
+
+      setRetrySuccess(
+        response.data?.message || "Document indexing retry queued.",
+      );
+
+      await fetchDocuments(true);
+    } catch (error) {
+      setRetryError(
+        error.response?.data?.message ||
+          "Failed to retry document indexing. Please try again.",
+      );
+    } finally {
+      retryingRef.current.delete(documentId);
+      setRetryingIds((prev) => {
+        const next = { ...prev };
+        delete next[documentId];
+        return next;
+      });
+    }
+  };
+
+  // Handle document deletion
+  const handleDelete = async (documentId, documentName) => {
+    const confirmed = window.confirm(
+      `Are you sure you want to delete "${documentName}"? This will also remove its indexed vectors.`,
+    );
+
+    if (!confirmed) return;
+
+    setDeletingIds((prev) => ({ ...prev, [documentId]: true }));
+    setDeleteError("");
+    setDeleteSuccess("");
+
+    try {
+      const response = await api.delete(`/documents/${documentId}`);
+
+      setDocuments((prev) =>
+        prev.filter((document) => document._id !== documentId),
+      );
+
+      setDeleteSuccess(
+        response.data?.message || "Document deleted successfully.",
+      );
+    } catch (error) {
+      setDeleteError(
+        error.response?.data?.message ||
+          "Failed to delete document. Please try again.",
+      );
+    } finally {
+      setDeletingIds((prev) => {
+        const next = { ...prev };
+        delete next[documentId];
+        return next;
+      });
+    }
+  };
+
   if (loading) {
     return <p className="text-zinc-400">Loading workspace...</p>;
   }
@@ -230,6 +323,23 @@ function WorkspacePage() {
           </button>
         </div>
 
+        {retryError && (
+          <p className="mt-4 text-sm text-red-400">{retryError}</p>
+        )}
+
+        {retrySuccess && (
+          <p className="mt-4 text-sm text-green-400">{retrySuccess}</p>
+        )}
+
+        {/* Delete feedback */}
+        {deleteError && (
+          <p className="mt-4 text-sm text-red-400">{deleteError}</p>
+        )}
+
+        {deleteSuccess && (
+          <p className="mt-4 text-sm text-green-400">{deleteSuccess}</p>
+        )}
+
         {documentsLoading && (
           <p className="mt-5 text-sm text-zinc-400">Loading documents...</p>
         )}
@@ -269,23 +379,47 @@ function WorkspacePage() {
                     {document.name}
                   </p>
                   <p className="mt-1 text-xs text-zinc-500">
-                    Uploaded {new Date(document.createdAt).toLocaleDateString()}
+                    Uploaded{" "}
+                    {new Date(document.createdAt).toLocaleDateString()}
                   </p>
                 </div>
 
-                <span
-                  className={`rounded-full px-3 py-1 text-xs font-medium ${
-                    document.embeddingStatus === "completed"
-                      ? "bg-green-500/10 text-green-400"
-                      : document.embeddingStatus === "processing"
-                        ? "bg-blue-500/10 text-blue-400"
-                        : document.embeddingStatus === "failed"
-                          ? "bg-red-500/10 text-red-400"
-                          : "bg-yellow-500/10 text-yellow-400"
-                  }`}
-                >
-                  {document.embeddingStatus || "pending"}
-                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {document.embeddingStatus === "failed" && (
+                    <button
+                      type="button"
+                      onClick={() => handleRetry(document._id)}
+                      disabled={Boolean(retryingIds[document._id])}
+                      className="rounded-lg border border-violet-500/30 bg-violet-600/15 px-3 py-1 text-xs font-medium text-violet-300 transition hover:bg-violet-600/25 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {retryingIds[document._id] ? "Retrying..." : "Retry"}
+                    </button>
+                  )}
+
+                  <span
+                    className={`rounded-full px-3 py-1 text-xs font-medium ${
+                      document.embeddingStatus === "completed"
+                        ? "bg-green-500/10 text-green-400"
+                        : document.embeddingStatus === "processing"
+                          ? "bg-blue-500/10 text-blue-400"
+                          : document.embeddingStatus === "failed"
+                            ? "bg-red-500/10 text-red-400"
+                            : "bg-yellow-500/10 text-yellow-400"
+                    }`}
+                  >
+                    {document.embeddingStatus || "pending"}
+                  </span>
+
+                  {/* Delete document button */}
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(document._id, document.name)}
+                    disabled={Boolean(deletingIds[document._id])}
+                    className="rounded-lg border border-red-500/30 bg-red-600/10 px-3 py-1 text-xs font-medium text-red-400 transition hover:bg-red-600/20 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {deletingIds[document._id] ? "Deleting..." : "Delete"}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
