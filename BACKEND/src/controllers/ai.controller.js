@@ -1,28 +1,33 @@
 
 import generateRAGAnswer from "../services/rag.service.js";
 import Workspace from "../models/workspace.model.js";
+import Chat from "../models/chat.model.js";
+import Message from "../models/message.model.js";
+import mongoose from "mongoose";
 
 export const askAI = async (req, res) => {
     try {
-        const { question, workspaceId } = req.body;
+        const { question, workspaceId, chatId } = req.body;
+        const userId = req.user.userId;
 
-        // Validate required fields
-        if (!question || !question.trim()) {
+        // Validate question
+        if (!question || typeof question !== "string" || !question.trim()) {
             return res.status(400).json({
                 message: "Question is required"
             });
         }
 
-        if (!workspaceId) {
+        // Validate workspace ID
+        if (!workspaceId || !mongoose.isValidObjectId(workspaceId)) {
             return res.status(400).json({
-                message: "Workspace ID is required"
+                message: "Valid workspace ID is required"
             });
         }
 
-        // Verify workspace exists and belongs to logged-in user
+        // Verify workspace ownership
         const workspace = await Workspace.findOne({
             _id: workspaceId,
-            owner: req.user.userId
+            owner: userId
         });
 
         if (!workspace) {
@@ -31,14 +36,64 @@ export const askAI = async (req, res) => {
             });
         }
 
-        // Generate RAG response
+        let chat;
+
+        // Existing conversation
+        if (chatId) {
+            if (!mongoose.isValidObjectId(chatId)) {
+                return res.status(400).json({
+                    message: "Invalid chat ID"
+                });
+            }
+
+            chat = await Chat.findOne({
+                _id: chatId,
+                user: userId,
+                workspace: workspaceId
+            });
+
+            if (!chat) {
+                return res.status(404).json({
+                    message: "Chat not found"
+                });
+            }
+        } else {
+            // Create new conversation
+            chat = await Chat.create({
+                user: userId,
+                workspace: workspaceId,
+                title: question.trim().slice(0, 60)
+            });
+        }
+
+        // Save user message
+        await Message.create({
+            chat: chat._id,
+            role: "user",
+            content: question.trim()
+        });
+
+        // Generate RAG answer
         const result = await generateRAGAnswer({
-            question,
+            question: question.trim(),
             workspaceId
         });
 
+        // Save assistant response and source references
+        await Message.create({
+            chat: chat._id,
+            role: "assistant",
+            content: result.answer,
+            sources: result.sources || []
+        });
+
+        // Update chat activity
+        chat.lastMessageAt = new Date();
+        await chat.save();
+
         return res.status(200).json({
             message: "Answer generated successfully",
+            chatId: chat._id,
             ...result
         });
 

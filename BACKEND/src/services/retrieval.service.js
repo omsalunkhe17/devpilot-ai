@@ -1,37 +1,61 @@
+
 import generateEmbedding from "./embedding.service.js";
 import knowledgeIndex from "./pinecone.service.js";
 
-const retrieveRelevantChunks = async ({ question, workspaceId, topK = 3 }) => {
-  if (!question || !question.trim()) {
-    throw new Error("Question is required");
-  }
+const retrieveRelevantChunks = async ({
+    question,
+    workspaceId,
+    topK = 3
+}) => {
+    if (!question || !question.trim()) {
+        throw new Error("Question is required");
+    }
 
-  if (!workspaceId) {
-    throw new Error("Workspace ID is required");
-  }
+    if (!workspaceId) {
+        throw new Error("Workspace ID is required");
+    }
 
-  // Convert the user's question into a vector
-  const queryEmbedding = await generateEmbedding(question);
+    // Keep retrieval count within a reasonable range.
+    const resultLimit = Math.min(
+        Math.max(Number.parseInt(topK, 10) || 3, 1),
+        8
+    );
 
-  // Search Pinecone for similar vectors
-  const searchResults = await knowledgeIndex.query({
-    vector: queryEmbedding,
-    topK,
-    filter: {
-      workspaceId: { $eq: String(workspaceId) },
-    },
-    includeMetadata: true,
-  });
+    // Generate query embedding.
+    const queryEmbedding = await generateEmbedding(question);
 
-  // Extract the relevant chunks
-  const relevantChunks = (searchResults.matches || []).map((match) => ({
-    score: match.score,
-    documentId: match.metadata?.documentId,
-    chunkIndex: match.metadata?.chunkIndex,
-    text: match.metadata?.text,
-  }));
+    // Search only within the current workspace.
+    const searchResults = await knowledgeIndex.query({
+        vector: queryEmbedding,
+        topK: resultLimit,
+        filter: {
+            workspaceId: {
+                $eq: String(workspaceId)
+            }
+        },
+        includeMetadata: true
+    });
 
-  return relevantChunks;
+    // Extract and validate retrieved chunks.
+    const relevantChunks = (searchResults.matches || [])
+        .filter((match) => {
+            const metadata = match.metadata;
+
+            return (
+                metadata &&
+                typeof metadata.text === "string" &&
+                metadata.text.trim().length > 0 &&
+                metadata.documentId
+            );
+        })
+        .map((match) => ({
+            score: match.score,
+            documentId: match.metadata.documentId,
+            chunkIndex: match.metadata.chunkIndex,
+            text: match.metadata.text.trim()
+        }));
+
+    return relevantChunks;
 };
 
 export default retrieveRelevantChunks;

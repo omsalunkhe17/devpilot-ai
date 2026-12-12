@@ -28,6 +28,76 @@ function WorkspacePage() {
   const [deleteError, setDeleteError] = useState("");
   const [deleteSuccess, setDeleteSuccess] = useState("");
 
+  // AI Chat state
+  const [chatQuestion, setChatQuestion] = useState("");
+  const [chatMessages, setChatMessages] = useState([]);
+  const [chatSending, setChatSending] = useState(false);
+  const [chatError, setChatError] = useState("");
+
+  // Persistent conversation state
+  const [activeChatId, setActiveChatId] = useState(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [historyCursor, setHistoryCursor] = useState(null);
+
+  // Restore the previous conversation for this workspace
+  useEffect(() => {
+    let cancelled = false;
+
+    const restoreChat = async () => {
+      setChatMessages([]);
+      setChatQuestion("");
+      setChatError("");
+      setActiveChatId(null);
+      setHistoryHasMore(false);
+      setHistoryCursor(null);
+
+      const storageKey = `devpilot-active-chat-${workspaceId}`;
+      const savedChatId = localStorage.getItem(storageKey);
+
+      if (!savedChatId) {
+        setHistoryLoading(false);
+        return;
+      }
+
+      setHistoryLoading(true);
+
+      try {
+        const response = await api.get(
+          `/ai/chats/${savedChatId}/messages?limit=20`,
+        );
+
+        if (cancelled) return;
+
+        const { chat, messages, hasMore, nextCursor } = response.data;
+
+        setActiveChatId(chat._id);
+        setChatMessages(messages || []);
+        setHistoryHasMore(Boolean(hasMore));
+        setHistoryCursor(nextCursor || null);
+      } catch (error) {
+        if (cancelled) return;
+
+        localStorage.removeItem(storageKey);
+        setChatMessages([]);
+        setActiveChatId(null);
+        setHistoryHasMore(false);
+        setHistoryCursor(null);
+      } finally {
+        if (!cancelled) {
+          setHistoryLoading(false);
+        }
+      }
+    };
+
+    restoreChat();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId]);
+
   // Fetch workspace details
   useEffect(() => {
     const fetchWorkspace = async () => {
@@ -41,7 +111,9 @@ function WorkspacePage() {
 
         setWorkspace(response.data.workspace);
       } catch (error) {
-        setError(error.response?.data?.message || "Failed to load workspace");
+        setError(
+          error.response?.data?.message || "Failed to load workspace",
+        );
       } finally {
         setLoading(false);
       }
@@ -128,10 +200,8 @@ function WorkspacePage() {
       setUploadSuccess("PDF uploaded successfully!");
       setSelectedFile(null);
 
-      // Clear the file input after successful upload
       event.target.reset();
 
-      // Refresh documents to show the new PDF
       await fetchDocuments();
     } catch (error) {
       setUploadError(
@@ -162,7 +232,10 @@ function WorkspacePage() {
         setDocuments((prev) =>
           prev.map((doc) =>
             doc._id === documentId
-              ? { ...doc, embeddingStatus: updatedDocument.embeddingStatus }
+              ? {
+                  ...doc,
+                  embeddingStatus: updatedDocument.embeddingStatus,
+                }
               : doc,
           ),
         );
@@ -180,6 +253,7 @@ function WorkspacePage() {
       );
     } finally {
       retryingRef.current.delete(documentId);
+
       setRetryingIds((prev) => {
         const next = { ...prev };
         delete next[documentId];
@@ -221,6 +295,121 @@ function WorkspacePage() {
         delete next[documentId];
         return next;
       });
+    }
+  };
+
+  // Load older messages from persistent chat history
+  const loadOlderMessages = async () => {
+    if (
+      !activeChatId ||
+      !historyHasMore ||
+      !historyCursor ||
+      loadingOlder
+    ) {
+      return;
+    }
+
+    setLoadingOlder(true);
+    setChatError("");
+
+    try {
+      const response = await api.get(
+        `/ai/chats/${activeChatId}/messages?limit=20&before=${historyCursor}`,
+      );
+
+      const { messages, hasMore, nextCursor } = response.data;
+      const olderMessages = messages || [];
+
+      setChatMessages((prev) => {
+        const existingIds = new Set(
+          prev.map((message) => message._id).filter(Boolean),
+        );
+
+        const uniqueOlderMessages = olderMessages.filter(
+          (message) => !message._id || !existingIds.has(message._id),
+        );
+
+        return [...uniqueOlderMessages, ...prev];
+      });
+
+      setHistoryHasMore(Boolean(hasMore));
+      setHistoryCursor(nextCursor || null);
+    } catch (error) {
+      setChatError(
+        error.response?.data?.message ||
+          "Failed to load older messages. Please try again.",
+      );
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  // Handle asking AI a question
+  const handleAskAI = async (event) => {
+    event.preventDefault();
+
+    const question = chatQuestion.trim();
+
+    if (!question || chatSending || historyLoading) {
+      return;
+    }
+
+    setChatError("");
+    setChatSending(true);
+    setChatQuestion("");
+
+    const clientMessageId = `local-${Date.now()}-${Math.random()}`;
+
+    // Optimistically display the user's message
+    setChatMessages((prev) => [
+      ...prev,
+      {
+        clientId: clientMessageId,
+        role: "user",
+        content: question,
+      },
+    ]);
+
+    try {
+      const payload = {
+        question,
+        workspaceId,
+      };
+
+      // Continue existing conversation when chatId is available
+      if (activeChatId) {
+        payload.chatId = activeChatId;
+      }
+
+      const response = await api.post("/ai/ask", payload);
+      const result = response.data;
+
+      // Save newly created chat ID for future page visits
+      if (result.chatId) {
+        setActiveChatId(result.chatId);
+
+        localStorage.setItem(
+          `devpilot-active-chat-${workspaceId}`,
+          result.chatId,
+        );
+      }
+
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          clientId: `assistant-${clientMessageId}`,
+          role: "assistant",
+          content: result.answer,
+          sources: result.sources || [],
+        },
+      ]);
+    } catch (error) {
+      setChatError(
+        error.response?.data?.message ||
+          "Failed to generate an answer. Please try again.",
+      );
+    } finally {
+      setChatSending(false);
     }
   };
 
@@ -331,7 +520,6 @@ function WorkspacePage() {
           <p className="mt-4 text-sm text-green-400">{retrySuccess}</p>
         )}
 
-        {/* Delete feedback */}
         {deleteError && (
           <p className="mt-4 text-sm text-red-400">{deleteError}</p>
         )}
@@ -379,8 +567,7 @@ function WorkspacePage() {
                     {document.name}
                   </p>
                   <p className="mt-1 text-xs text-zinc-500">
-                    Uploaded{" "}
-                    {new Date(document.createdAt).toLocaleDateString()}
+                    Uploaded {new Date(document.createdAt).toLocaleDateString()}
                   </p>
                 </div>
 
@@ -410,7 +597,6 @@ function WorkspacePage() {
                     {document.embeddingStatus || "pending"}
                   </span>
 
-                  {/* Delete document button */}
                   <button
                     type="button"
                     onClick={() => handleDelete(document._id, document.name)}
@@ -426,15 +612,130 @@ function WorkspacePage() {
         )}
       </section>
 
-      {/* AI project assistant */}
+      {/* AI Chat Assistant */}
       <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-6">
-        <h2 className="text-lg font-semibold text-white">
+        <h2 className="text-xl font-semibold text-white">
           AI project assistant
         </h2>
+
         <p className="mt-2 text-sm text-zinc-400">
-          Your documents are indexed and ready to be used by the AI assistant.
-          Ask questions about your project documentation.
+          Ask questions about your uploaded project documents.
         </p>
+
+        {/* Chat messages */}
+        <div className="mt-6 space-y-4">
+          {historyLoading && (
+            <p className="text-sm text-zinc-400">
+              Restoring conversation...
+            </p>
+          )}
+
+          {!historyLoading && historyHasMore && (
+            <button
+              type="button"
+              onClick={loadOlderMessages}
+              disabled={loadingOlder}
+              className="mx-auto block rounded-lg border border-zinc-700 px-4 py-2 text-sm text-violet-300 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {loadingOlder ? "Loading older messages..." : "Load older messages"}
+            </button>
+          )}
+
+          {chatMessages.length === 0 && !historyLoading && (
+            <div className="rounded-xl border border-dashed border-zinc-700 p-6 text-center">
+              <p className="text-zinc-300">
+                Start a conversation with your documents.
+              </p>
+
+              <p className="mt-2 text-sm text-zinc-500">
+                Example: What is the main purpose of this document?
+              </p>
+            </div>
+          )}
+
+          {chatMessages.map((message, index) => (
+            <div
+              key={message._id || message.clientId || index}
+              className={`rounded-xl p-4 ${
+                message.role === "user"
+                  ? "ml-8 border border-violet-500/20 bg-violet-600/15"
+                  : "mr-8 border border-zinc-800 bg-zinc-950"
+              }`}
+            >
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-violet-400">
+                {message.role === "user" ? "You" : "DevPilot AI"}
+              </p>
+
+              <p className="whitespace-pre-wrap text-sm leading-6 text-zinc-200">
+                {message.content}
+              </p>
+
+              {/* Source references */}
+              {message.role === "assistant" && message.sources?.length > 0 && (
+                <div className="mt-4 border-t border-zinc-800 pt-3">
+                  <p className="mb-3 text-xs font-semibold text-zinc-400">
+                    Sources
+                  </p>
+
+                  <div className="space-y-2">
+                    {message.sources.map((source) => (
+                      <div
+                        key={`${source.documentId}-${source.chunkIndex}`}
+                        className="rounded-lg border border-zinc-800 bg-zinc-900 p-3"
+                      >
+                        <p className="text-xs font-semibold text-violet-300">
+                          [Source {source.sourceNumber}]
+                        </p>
+
+                        <p className="mt-2 break-words text-sm text-zinc-200">
+                          {source.documentName || "Unknown document"}
+                        </p>
+
+                        <p className="mt-1 text-xs text-zinc-500">
+                          Chunk {source.chunkIndex}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+
+          {chatSending && (
+            <div className="mr-8 rounded-xl border border-zinc-800 bg-zinc-950 p-4">
+              <p className="text-sm text-violet-300">
+                DevPilot AI is thinking...
+              </p>
+            </div>
+          )}
+        </div>
+
+        {chatError && (
+          <p className="mt-4 rounded-lg bg-red-500/10 p-3 text-sm text-red-400">
+            {chatError}
+          </p>
+        )}
+
+        {/* Question input */}
+        <form onSubmit={handleAskAI} className="mt-6 flex gap-3">
+          <input
+            type="text"
+            value={chatQuestion}
+            onChange={(event) => setChatQuestion(event.target.value)}
+            placeholder="Ask something about your documents..."
+            disabled={chatSending || historyLoading}
+            className="min-w-0 flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white outline-none transition focus:border-violet-500 disabled:opacity-50"
+          />
+
+          <button
+            type="submit"
+            disabled={chatSending || historyLoading || !chatQuestion.trim()}
+            className="rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {chatSending ? "Asking..." : "Send"}
+          </button>
+        </form>
       </section>
     </div>
   );
