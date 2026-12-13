@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import api from "../../services/api.js";
@@ -43,6 +44,12 @@ function WorkspacePage() {
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyCursor, setHistoryCursor] = useState(null);
 
+  // Rename chat state
+  const [renamingChatId, setRenamingChatId] = useState(null);
+
+  // Delete chat state
+  const [deletingChatId, setDeletingChatId] = useState(null);
+
   const fetchWorkspaceChats = useCallback(
     async (silent = false) => {
       try {
@@ -51,13 +58,16 @@ function WorkspacePage() {
           setChatsError("");
         }
 
-        const response = await api.get(`/ai/workspaces/${workspaceId}/chats`);
+        const response = await api.get(
+          `/ai/workspaces/${workspaceId}/chats`,
+        );
 
         setWorkspaceChats(response.data.chats || []);
       } catch (error) {
         if (!silent) {
           setChatsError(
-            error.response?.data?.message || "Failed to load conversations.",
+            error.response?.data?.message ||
+              "Failed to load conversations.",
           );
         }
       } finally {
@@ -69,7 +79,7 @@ function WorkspacePage() {
     [workspaceId],
   );
 
-  // Load chat list, then restore last selected conversation
+  // Load chat list and restore last selected conversation
   useEffect(() => {
     let cancelled = false;
 
@@ -98,7 +108,9 @@ function WorkspacePage() {
         setWorkspaceChats(chats);
         setChatsLoading(false);
 
-        const savedChatExists = chats.some((chat) => chat._id === savedChatId);
+        const savedChatExists = chats.some(
+          (chat) => chat._id === savedChatId,
+        );
 
         if (!savedChatId || !savedChatExists) {
           if (savedChatId) {
@@ -113,7 +125,12 @@ function WorkspacePage() {
 
         if (cancelled) return;
 
-        const { chat, messages, hasMore, nextCursor } = historyResponse.data;
+        const {
+          chat,
+          messages,
+          hasMore,
+          nextCursor,
+        } = historyResponse.data;
 
         setActiveChatId(chat._id);
         setChatMessages(messages || []);
@@ -123,7 +140,8 @@ function WorkspacePage() {
         if (cancelled) return;
 
         setChatsError(
-          error.response?.data?.message || "Failed to restore conversations.",
+          error.response?.data?.message ||
+            "Failed to restore conversations.",
         );
 
         localStorage.removeItem(storageKey);
@@ -151,11 +169,16 @@ function WorkspacePage() {
         setRetryError("");
         setRetrySuccess("");
 
-        const response = await api.get(`/workspaces/${workspaceId}`);
+        const response = await api.get(
+          `/workspaces/${workspaceId}`,
+        );
 
         setWorkspace(response.data.workspace);
       } catch (error) {
-        setError(error.response?.data?.message || "Failed to load workspace");
+        setError(
+          error.response?.data?.message ||
+            "Failed to load workspace",
+        );
       } finally {
         setLoading(false);
       }
@@ -173,13 +196,16 @@ function WorkspacePage() {
           setDocumentsError("");
         }
 
-        const response = await api.get(`/documents/${workspaceId}`);
+        const response = await api.get(
+          `/documents/${workspaceId}`,
+        );
 
         setDocuments(response.data.documents);
       } catch (error) {
         if (!silent) {
           setDocumentsError(
-            error.response?.data?.message || "Failed to load documents",
+            error.response?.data?.message ||
+              "Failed to load documents",
           );
         }
       } finally {
@@ -266,7 +292,9 @@ function WorkspacePage() {
     setRetrySuccess("");
 
     try {
-      const response = await api.post(`/documents/${documentId}/retry`);
+      const response = await api.post(
+        `/documents/${documentId}/retry`,
+      );
 
       const updatedDocument = response.data?.document;
 
@@ -276,7 +304,8 @@ function WorkspacePage() {
             doc._id === documentId
               ? {
                   ...doc,
-                  embeddingStatus: updatedDocument.embeddingStatus,
+                  embeddingStatus:
+                    updatedDocument.embeddingStatus,
                 }
               : doc,
           ),
@@ -284,7 +313,8 @@ function WorkspacePage() {
       }
 
       setRetrySuccess(
-        response.data?.message || "Document indexing retry queued.",
+        response.data?.message ||
+          "Document indexing retry queued.",
       );
 
       await fetchDocuments(true);
@@ -321,14 +351,19 @@ function WorkspacePage() {
     setDeleteSuccess("");
 
     try {
-      const response = await api.delete(`/documents/${documentId}`);
+      const response = await api.delete(
+        `/documents/${documentId}`,
+      );
 
       setDocuments((prev) =>
-        prev.filter((document) => document._id !== documentId),
+        prev.filter(
+          (document) => document._id !== documentId,
+        ),
       );
 
       setDeleteSuccess(
-        response.data?.message || "Document deleted successfully.",
+        response.data?.message ||
+          "Document deleted successfully.",
       );
     } catch (error) {
       setDeleteError(
@@ -343,10 +378,10 @@ function WorkspacePage() {
       });
     }
   };
+
   // Start a new conversation
-  // Database chat is created when the first question is sent.
   const handleNewChat = () => {
-    if (chatSending) return;
+    if (chatSending || deletingChatId) return;
 
     setActiveChatId(null);
     setChatMessages([]);
@@ -355,12 +390,20 @@ function WorkspacePage() {
     setHistoryHasMore(false);
     setHistoryCursor(null);
 
-    localStorage.removeItem(`devpilot-active-chat-${workspaceId}`);
+    localStorage.removeItem(
+      `devpilot-active-chat-${workspaceId}`,
+    );
   };
 
   // Open selected conversation
   const handleSelectChat = async (chatId) => {
-    if (!chatId || chatId === activeChatId || chatSending || historyLoading) {
+    if (
+      !chatId ||
+      chatId === activeChatId ||
+      chatSending ||
+      historyLoading ||
+      deletingChatId
+    ) {
       return;
     }
 
@@ -371,28 +414,157 @@ function WorkspacePage() {
     setHistoryCursor(null);
 
     try {
-      const response = await api.get(`/ai/chats/${chatId}/messages?limit=20`);
+      const response = await api.get(
+        `/ai/chats/${chatId}/messages?limit=20`,
+      );
 
-      const { chat, messages, hasMore, nextCursor } = response.data;
+      const {
+        chat,
+        messages,
+        hasMore,
+        nextCursor,
+      } = response.data;
 
       setActiveChatId(chat._id);
       setChatMessages(messages || []);
       setHistoryHasMore(Boolean(hasMore));
       setHistoryCursor(nextCursor || null);
 
-      localStorage.setItem(`devpilot-active-chat-${workspaceId}`, chat._id);
+      localStorage.setItem(
+        `devpilot-active-chat-${workspaceId}`,
+        chat._id,
+      );
     } catch (error) {
       setChatError(
-        error.response?.data?.message || "Failed to load this conversation.",
+        error.response?.data?.message ||
+          "Failed to load this conversation.",
       );
     } finally {
       setHistoryLoading(false);
     }
   };
 
+  // Rename conversation
+  const handleRenameChat = async (chat) => {
+    if (renamingChatId || chatSending || deletingChatId) return;
+
+    const newTitle = window.prompt(
+      "Enter new conversation title:",
+      chat.title || "New Chat",
+    );
+
+    if (newTitle === null) return;
+
+    const trimmedTitle = newTitle.trim();
+
+    if (!trimmedTitle) {
+      window.alert("Chat title cannot be empty.");
+      return;
+    }
+
+    if (trimmedTitle.length > 80) {
+      window.alert("Chat title cannot exceed 80 characters.");
+      return;
+    }
+
+    if (trimmedTitle === chat.title) return;
+
+    setRenamingChatId(chat._id);
+    setChatsError("");
+
+    try {
+      const response = await api.patch(
+        `/ai/chats/${chat._id}`,
+        {
+          title: trimmedTitle,
+        },
+      );
+
+      const updatedChat = response.data.chat;
+
+      setWorkspaceChats((previousChats) =>
+        previousChats.map((item) =>
+          item._id === chat._id
+            ? {
+                ...item,
+                title: updatedChat.title,
+              }
+            : item,
+        ),
+      );
+    } catch (error) {
+      window.alert(
+        error.response?.data?.message ||
+          "Failed to rename conversation.",
+      );
+    } finally {
+      setRenamingChatId(null);
+    }
+  };
+
+  // Delete conversation
+  const handleDeleteChat = async (chat) => {
+    if (
+      deletingChatId ||
+      chatSending ||
+      renamingChatId ||
+      historyLoading
+    ) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Are you sure you want to delete "${chat.title || "New Chat"}"? This will permanently delete its conversation and messages.`,
+    );
+
+    if (!confirmed) return;
+
+    setDeletingChatId(chat._id);
+    setChatsError("");
+    setChatError("");
+
+    try {
+      await api.delete(`/ai/chats/${chat._id}`);
+
+      // Remove deleted conversation from sidebar
+      setWorkspaceChats((previousChats) =>
+        previousChats.filter(
+          (item) => item._id !== chat._id,
+        ),
+      );
+
+      // If deleted conversation was active, clear chat view
+      if (activeChatId === chat._id) {
+        setActiveChatId(null);
+        setChatMessages([]);
+        setChatQuestion("");
+        setHistoryHasMore(false);
+        setHistoryCursor(null);
+
+        localStorage.removeItem(
+          `devpilot-active-chat-${workspaceId}`,
+        );
+      }
+
+      setDeleteSuccess("");
+    } catch (error) {
+      setChatsError(
+        error.response?.data?.message ||
+          "Failed to delete conversation. Please try again.",
+      );
+    } finally {
+      setDeletingChatId(null);
+    }
+  };
+
   // Load older messages
   const loadOlderMessages = async () => {
-    if (!activeChatId || !historyHasMore || !historyCursor || loadingOlder) {
+    if (
+      !activeChatId ||
+      !historyHasMore ||
+      !historyCursor ||
+      loadingOlder
+    ) {
       return;
     }
 
@@ -404,7 +576,11 @@ function WorkspacePage() {
         `/ai/chats/${activeChatId}/messages?limit=20&before=${historyCursor}`,
       );
 
-      const { messages, hasMore, nextCursor } = response.data;
+      const {
+        messages,
+        hasMore,
+        nextCursor,
+      } = response.data;
 
       const olderMessages = messages || [];
 
@@ -414,7 +590,8 @@ function WorkspacePage() {
         );
 
         const uniqueOlderMessages = olderMessages.filter(
-          (message) => !message._id || !existingIds.has(message._id),
+          (message) =>
+            !message._id || !existingIds.has(message._id),
         );
 
         return [...uniqueOlderMessages, ...prev];
@@ -438,7 +615,7 @@ function WorkspacePage() {
 
     const question = chatQuestion.trim();
 
-    if (!question || chatSending || historyLoading) {
+    if (!question || chatSending || historyLoading || deletingChatId) {
       return;
     }
 
@@ -446,7 +623,8 @@ function WorkspacePage() {
     setChatSending(true);
     setChatQuestion("");
 
-    const clientMessageId = `local-${Date.now()}-${Math.random()}`;
+    const clientMessageId =
+      `local-${Date.now()}-${Math.random()}`;
 
     // Optimistically display user message
     setChatMessages((prev) => [
@@ -464,16 +642,17 @@ function WorkspacePage() {
         workspaceId,
       };
 
-      // Continue selected conversation
       if (activeChatId) {
         payload.chatId = activeChatId;
       }
 
-      const response = await api.post("/ai/ask", payload);
+      const response = await api.post(
+        "/ai/ask",
+        payload,
+      );
 
       const result = response.data;
 
-      // Save chat ID
       if (result.chatId) {
         setActiveChatId(result.chatId);
 
@@ -482,7 +661,6 @@ function WorkspacePage() {
           result.chatId,
         );
 
-        // Refresh sidebar metadata
         await fetchWorkspaceChats(true);
       }
 
@@ -506,7 +684,11 @@ function WorkspacePage() {
   };
 
   if (loading) {
-    return <p className="text-zinc-400">Loading workspace...</p>;
+    return (
+      <p className="text-zinc-400">
+        Loading workspace...
+      </p>
+    );
   }
 
   if (error) {
@@ -523,20 +705,29 @@ function WorkspacePage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
-      <Link to="/" className="text-sm text-violet-400 hover:text-violet-300">
+      <Link
+        to="/"
+        className="text-sm text-violet-400 hover:text-violet-300"
+      >
         ← Back to workspaces
       </Link>
 
       {/* Workspace details */}
       <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-8">
-        <p className="mb-2 text-sm text-violet-400">WORKSPACE</p>
+        <p className="mb-2 text-sm text-violet-400">
+          WORKSPACE
+        </p>
 
-        <h1 className="text-3xl font-bold text-white">{workspace.name}</h1>
+        <h1 className="text-3xl font-bold text-white">
+          {workspace.name}
+        </h1>
 
         <p className="mt-3 text-zinc-400">
-          {workspace.description || "No description provided."}
+          {workspace.description ||
+            "No description provided."}
         </p>
       </section>
+
       {/* Upload document */}
       <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-6">
         <h2 className="text-xl font-semibold text-white">
@@ -544,16 +735,21 @@ function WorkspacePage() {
         </h2>
 
         <p className="mt-2 text-sm text-zinc-400">
-          Upload a PDF containing your project notes or technical documentation.
-          Maximum size: 5 MB.
+          Upload a PDF containing your project notes or technical
+          documentation. Maximum size: 5 MB.
         </p>
 
-        <form onSubmit={handleUpload} className="mt-5 space-y-4">
+        <form
+          onSubmit={handleUpload}
+          className="mt-5 space-y-4"
+        >
           <input
             type="file"
             accept=".pdf,application/pdf"
             onChange={(event) => {
-              setSelectedFile(event.target.files?.[0] || null);
+              setSelectedFile(
+                event.target.files?.[0] || null,
+              );
               setUploadError("");
               setUploadSuccess("");
             }}
@@ -566,10 +762,16 @@ function WorkspacePage() {
             </p>
           )}
 
-          {uploadError && <p className="text-sm text-red-400">{uploadError}</p>}
+          {uploadError && (
+            <p className="text-sm text-red-400">
+              {uploadError}
+            </p>
+          )}
 
           {uploadSuccess && (
-            <p className="text-sm text-green-400">{uploadSuccess}</p>
+            <p className="text-sm text-green-400">
+              {uploadSuccess}
+            </p>
           )}
 
           <button
@@ -606,28 +808,40 @@ function WorkspacePage() {
         </div>
 
         {retryError && (
-          <p className="mt-4 text-sm text-red-400">{retryError}</p>
+          <p className="mt-4 text-sm text-red-400">
+            {retryError}
+          </p>
         )}
 
         {retrySuccess && (
-          <p className="mt-4 text-sm text-green-400">{retrySuccess}</p>
+          <p className="mt-4 text-sm text-green-400">
+            {retrySuccess}
+          </p>
         )}
 
         {deleteError && (
-          <p className="mt-4 text-sm text-red-400">{deleteError}</p>
+          <p className="mt-4 text-sm text-red-400">
+            {deleteError}
+          </p>
         )}
 
         {deleteSuccess && (
-          <p className="mt-4 text-sm text-green-400">{deleteSuccess}</p>
+          <p className="mt-4 text-sm text-green-400">
+            {deleteSuccess}
+          </p>
         )}
 
         {documentsLoading && (
-          <p className="mt-5 text-sm text-zinc-400">Loading documents...</p>
+          <p className="mt-5 text-sm text-zinc-400">
+            Loading documents...
+          </p>
         )}
 
         {!documentsLoading && documentsError && (
           <div className="mt-5">
-            <p className="text-sm text-red-400">{documentsError}</p>
+            <p className="text-sm text-red-400">
+              {documentsError}
+            </p>
 
             <button
               type="button"
@@ -639,72 +853,94 @@ function WorkspacePage() {
           </div>
         )}
 
-        {!documentsLoading && !documentsError && documents.length === 0 && (
-          <p className="mt-5 rounded-xl border border-dashed border-zinc-700 p-6 text-center text-sm text-zinc-400">
-            No documents uploaded yet. Upload your first PDF above.
-          </p>
-        )}
+        {!documentsLoading &&
+          !documentsError &&
+          documents.length === 0 && (
+            <p className="mt-5 rounded-xl border border-dashed border-zinc-700 p-6 text-center text-sm text-zinc-400">
+              No documents uploaded yet. Upload your first PDF above.
+            </p>
+          )}
 
-        {!documentsLoading && !documentsError && documents.length > 0 && (
-          <div className="mt-5 space-y-3">
-            {documents.map((document) => (
-              <div
-                key={document._id}
-                className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-4"
-              >
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-violet-500/10 text-sm font-bold text-violet-400">
-                  PDF
-                </div>
+        {!documentsLoading &&
+          !documentsError &&
+          documents.length > 0 && (
+            <div className="mt-5 space-y-3">
+              {documents.map((document) => (
+                <div
+                  key={document._id}
+                  className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-4"
+                >
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-violet-500/10 text-sm font-bold text-violet-400">
+                    PDF
+                  </div>
 
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium text-white">
-                    {document.name}
-                  </p>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium text-white">
+                      {document.name}
+                    </p>
 
-                  <p className="mt-1 text-xs text-zinc-500">
-                    Uploaded {new Date(document.createdAt).toLocaleDateString()}
-                  </p>
-                </div>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      Uploaded{" "}
+                      {new Date(
+                        document.createdAt,
+                      ).toLocaleDateString()}
+                    </p>
+                  </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  {document.embeddingStatus === "failed" && (
+                  <div className="flex shrink-0 items-center gap-2">
+                    {document.embeddingStatus === "failed" && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRetry(document._id)
+                        }
+                        disabled={Boolean(
+                          retryingIds[document._id],
+                        )}
+                        className="rounded-lg border border-violet-500/30 bg-violet-600/15 px-3 py-1 text-xs font-medium text-violet-300 transition hover:bg-violet-600/25 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {retryingIds[document._id]
+                          ? "Retrying..."
+                          : "Retry"}
+                      </button>
+                    )}
+
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-medium ${
+                        document.embeddingStatus === "completed"
+                          ? "bg-green-500/10 text-green-400"
+                          : document.embeddingStatus === "processing"
+                            ? "bg-blue-500/10 text-blue-400"
+                            : document.embeddingStatus === "failed"
+                              ? "bg-red-500/10 text-red-400"
+                              : "bg-yellow-500/10 text-yellow-400"
+                      }`}
+                    >
+                      {document.embeddingStatus || "pending"}
+                    </span>
+
                     <button
                       type="button"
-                      onClick={() => handleRetry(document._id)}
-                      disabled={Boolean(retryingIds[document._id])}
-                      className="rounded-lg border border-violet-500/30 bg-violet-600/15 px-3 py-1 text-xs font-medium text-violet-300 transition hover:bg-violet-600/25 disabled:cursor-not-allowed disabled:opacity-50"
+                      onClick={() =>
+                        handleDelete(
+                          document._id,
+                          document.name,
+                        )
+                      }
+                      disabled={Boolean(
+                        deletingIds[document._id],
+                      )}
+                      className="rounded-lg border border-red-500/30 bg-red-600/10 px-3 py-1 text-xs font-medium text-red-400 transition hover:bg-red-600/20 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {retryingIds[document._id] ? "Retrying..." : "Retry"}
+                      {deletingIds[document._id]
+                        ? "Deleting..."
+                        : "Delete"}
                     </button>
-                  )}
-
-                  <span
-                    className={`rounded-full px-3 py-1 text-xs font-medium ${
-                      document.embeddingStatus === "completed"
-                        ? "bg-green-500/10 text-green-400"
-                        : document.embeddingStatus === "processing"
-                          ? "bg-blue-500/10 text-blue-400"
-                          : document.embeddingStatus === "failed"
-                            ? "bg-red-500/10 text-red-400"
-                            : "bg-yellow-500/10 text-yellow-400"
-                    }`}
-                  >
-                    {document.embeddingStatus || "pending"}
-                  </span>
-
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(document._id, document.name)}
-                    disabled={Boolean(deletingIds[document._id])}
-                    className="rounded-lg border border-red-500/30 bg-red-600/10 px-3 py-1 text-xs font-medium text-red-400 transition hover:bg-red-600/20 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {deletingIds[document._id] ? "Deleting..." : "Delete"}
-                  </button>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
       </section>
 
       {/* AI Chat and multi-chat sidebar */}
@@ -715,7 +951,7 @@ function WorkspacePage() {
             <button
               type="button"
               onClick={handleNewChat}
-              disabled={chatSending}
+              disabled={chatSending || Boolean(deletingChatId)}
               className="w-full rounded-xl bg-violet-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               + New chat
@@ -729,7 +965,7 @@ function WorkspacePage() {
               <button
                 type="button"
                 onClick={() => fetchWorkspaceChats()}
-                disabled={chatsLoading}
+                disabled={chatsLoading || Boolean(deletingChatId)}
                 className="text-xs text-violet-400 hover:text-violet-300 disabled:opacity-50"
               >
                 Refresh
@@ -737,43 +973,99 @@ function WorkspacePage() {
             </div>
 
             {chatsError && (
-              <p className="mt-3 text-xs text-red-400">{chatsError}</p>
-            )}
-
-            {chatsLoading && (
-              <p className="mt-3 text-sm text-zinc-500">Loading chats...</p>
-            )}
-
-            {!chatsLoading && !chatsError && workspaceChats.length === 0 && (
-              <p className="mt-3 rounded-lg border border-dashed border-zinc-700 p-3 text-xs text-zinc-500">
-                No saved conversations yet. Ask your first question to create
-                one.
+              <p className="mt-3 text-xs text-red-400">
+                {chatsError}
               </p>
             )}
 
+            {chatsLoading && (
+              <p className="mt-3 text-sm text-zinc-500">
+                Loading chats...
+              </p>
+            )}
+
+            {!chatsLoading &&
+              !chatsError &&
+              workspaceChats.length === 0 && (
+                <p className="mt-3 rounded-lg border border-dashed border-zinc-700 p-3 text-xs text-zinc-500">
+                  No saved conversations yet. Ask your first
+                  question to create one.
+                </p>
+              )}
+
             <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">
               {workspaceChats.map((chat) => (
-                <button
+                <div
                   key={chat._id}
-                  type="button"
-                  onClick={() => handleSelectChat(chat._id)}
-                  disabled={chatSending || historyLoading}
-                  className={`w-full rounded-xl border px-3 py-3 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`flex items-center gap-1 rounded-xl border p-2 transition ${
                     activeChatId === chat._id
                       ? "border-violet-500/40 bg-violet-600/15"
-                      : "border-zinc-800 bg-zinc-950 hover:border-zinc-700 hover:bg-zinc-900"
+                      : "border-zinc-800 bg-zinc-950 hover:border-zinc-700"
                   }`}
                 >
-                  <span className="block truncate text-sm font-medium text-zinc-200">
-                    {chat.title || "New Chat"}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSelectChat(chat._id)
+                    }
+                    disabled={
+                      chatSending ||
+                      historyLoading ||
+                      Boolean(renamingChatId) ||
+                      Boolean(deletingChatId)
+                    }
+                    className="min-w-0 flex-1 px-2 py-2 text-left disabled:opacity-50"
+                  >
+                    <span className="block truncate text-sm font-medium text-zinc-200">
+                      {chat.title || "New Chat"}
+                    </span>
 
-                  <span className="mt-1 block text-xs text-zinc-500">
-                    {chat.lastMessageAt
-                      ? new Date(chat.lastMessageAt).toLocaleDateString()
-                      : new Date(chat.createdAt).toLocaleDateString()}
-                  </span>
-                </button>
+                    <span className="mt-1 block text-xs text-zinc-500">
+                      {chat.lastMessageAt
+                        ? new Date(
+                            chat.lastMessageAt,
+                          ).toLocaleDateString()
+                        : new Date(
+                            chat.createdAt,
+                          ).toLocaleDateString()}
+                    </span>
+                  </button>
+
+                  {/* Rename button */}
+                  <button
+                    type="button"
+                    onClick={() => handleRenameChat(chat)}
+                    disabled={
+                      chatSending ||
+                      Boolean(renamingChatId) ||
+                      Boolean(deletingChatId)
+                    }
+                    title="Rename conversation"
+                    className="shrink-0 rounded-lg px-2 py-2 text-sm text-zinc-400 transition hover:bg-zinc-800 hover:text-violet-300 disabled:opacity-50"
+                  >
+                    {renamingChatId === chat._id
+                      ? "..."
+                      : "✏️"}
+                  </button>
+
+                  {/* Delete button */}
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteChat(chat)}
+                    disabled={
+                      chatSending ||
+                      Boolean(renamingChatId) ||
+                      Boolean(deletingChatId) ||
+                      historyLoading
+                    }
+                    title="Delete conversation"
+                    className="shrink-0 rounded-lg px-2 py-2 text-sm text-zinc-400 transition hover:bg-red-500/10 hover:text-red-400 disabled:opacity-50"
+                  >
+                    {deletingChatId === chat._id
+                      ? "..."
+                      : "🗑️"}
+                  </button>
+                </div>
               ))}
             </div>
           </aside>
@@ -785,8 +1077,8 @@ function WorkspacePage() {
             </h2>
 
             <p className="mt-2 text-sm text-zinc-400">
-              Ask questions about your uploaded project documents. Follow-up
-              questions stay within this conversation.
+              Ask questions about your uploaded project documents.
+              Follow-up questions stay within this conversation.
             </p>
 
             {/* Chat messages */}
@@ -810,21 +1102,26 @@ function WorkspacePage() {
                 </button>
               )}
 
-              {chatMessages.length === 0 && !historyLoading && (
-                <div className="rounded-xl border border-dashed border-zinc-700 p-6 text-center">
-                  <p className="text-zinc-300">
-                    Start a conversation with your documents.
-                  </p>
+              {chatMessages.length === 0 &&
+                !historyLoading && (
+                  <div className="rounded-xl border border-dashed border-zinc-700 p-6 text-center">
+                    <p className="text-zinc-300">
+                      Start a conversation with your documents.
+                    </p>
 
-                  <p className="mt-2 text-sm text-zinc-500">
-                    Example: What is the main purpose of this document?
-                  </p>
-                </div>
-              )}
+                    <p className="mt-2 text-sm text-zinc-500">
+                      Example: What is the main purpose of this document?
+                    </p>
+                  </div>
+                )}
 
               {chatMessages.map((message, index) => (
                 <div
-                  key={message._id || message.clientId || index}
+                  key={
+                    message._id ||
+                    message.clientId ||
+                    index
+                  }
                   className={`rounded-xl p-4 ${
                     message.role === "user"
                       ? "ml-8 border border-violet-500/20 bg-violet-600/15"
@@ -832,7 +1129,9 @@ function WorkspacePage() {
                   }`}
                 >
                   <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-violet-400">
-                    {message.role === "user" ? "You" : "DevPilot AI"}
+                    {message.role === "user"
+                      ? "You"
+                      : "DevPilot AI"}
                   </p>
 
                   <p className="whitespace-pre-wrap text-sm leading-6 text-zinc-200">
@@ -858,7 +1157,8 @@ function WorkspacePage() {
                               </p>
 
                               <p className="mt-2 break-words text-sm text-zinc-200">
-                                {source.documentName || "Unknown document"}
+                                {source.documentName ||
+                                  "Unknown document"}
                               </p>
 
                               <p className="mt-1 text-xs text-zinc-500">
@@ -888,19 +1188,29 @@ function WorkspacePage() {
             )}
 
             {/* Question input */}
-            <form onSubmit={handleAskAI} className="mt-6 flex gap-3">
+            <form
+              onSubmit={handleAskAI}
+              className="mt-6 flex gap-3"
+            >
               <input
                 type="text"
                 value={chatQuestion}
-                onChange={(event) => setChatQuestion(event.target.value)}
+                onChange={(event) =>
+                  setChatQuestion(event.target.value)
+                }
                 placeholder="Ask something about your documents..."
-                disabled={chatSending || historyLoading}
+                disabled={chatSending || historyLoading || Boolean(deletingChatId)}
                 className="min-w-0 flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white outline-none transition focus:border-violet-500 disabled:opacity-50"
               />
 
               <button
                 type="submit"
-                disabled={chatSending || historyLoading || !chatQuestion.trim()}
+                disabled={
+                  chatSending ||
+                  historyLoading ||
+                  Boolean(deletingChatId) ||
+                  !chatQuestion.trim()
+                }
                 className="rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {chatSending ? "Asking..." : "Send"}

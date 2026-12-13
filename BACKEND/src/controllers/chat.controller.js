@@ -10,14 +10,12 @@ export const getWorkspaceChats = async (req, res) => {
         const { workspaceId } = req.params;
         const userId = req.user.userId;
 
-        // Validate workspace ID
         if (!mongoose.isValidObjectId(workspaceId)) {
             return res.status(400).json({
                 message: "Invalid workspace ID"
             });
         }
 
-        // Verify workspace ownership
         const workspace = await Workspace.findOne({
             _id: workspaceId,
             owner: userId
@@ -29,7 +27,6 @@ export const getWorkspaceChats = async (req, res) => {
             });
         }
 
-        // Fetch chats belonging to this user and workspace
         const chats = await Chat.find({
             user: userId,
             workspace: workspaceId
@@ -38,9 +35,7 @@ export const getWorkspaceChats = async (req, res) => {
             .sort({ lastMessageAt: -1, _id: -1 })
             .lean();
 
-        return res.status(200).json({
-            chats
-        });
+        return res.status(200).json({ chats });
 
     } catch (error) {
         console.error("Workspace chats error:", error);
@@ -87,6 +82,12 @@ export const getChatMessages = async (req, res) => {
         };
 
         if (before) {
+            if (!mongoose.isValidObjectId(before)) {
+                return res.status(400).json({
+                    message: "Invalid pagination cursor"
+                });
+            }
+
             const beforeMessage = await Message.findOne({
                 _id: before,
                 chat: chat._id
@@ -135,6 +136,121 @@ export const getChatMessages = async (req, res) => {
 
         return res.status(500).json({
             message: "Failed to retrieve chat history"
+        });
+    }
+};
+
+
+// Rename a conversation
+export const renameChat = async (req, res) => {
+    try {
+        const { chatId } = req.params;
+        const userId = req.user.userId;
+        const { title } = req.body || {};
+
+        if (!mongoose.isValidObjectId(chatId)) {
+            return res.status(400).json({
+                message: "Invalid chat ID"
+            });
+        }
+
+        const normalizedTitle =
+            typeof title === "string"
+                ? title.trim().replace(/\s+/g, " ")
+                : "";
+
+        if (!normalizedTitle) {
+            return res.status(400).json({
+                message: "Chat title is required"
+            });
+        }
+
+        if (normalizedTitle.length > 80) {
+            return res.status(400).json({
+                message: "Chat title cannot exceed 80 characters"
+            });
+        }
+
+        const chat = await Chat.findOne({
+            _id: chatId,
+            user: userId
+        });
+
+        if (!chat) {
+            return res.status(404).json({
+                message: "Chat not found"
+            });
+        }
+
+        if (chat.title !== normalizedTitle) {
+            chat.title = normalizedTitle;
+            await chat.save();
+        }
+
+        return res.status(200).json({
+            message: "Chat renamed successfully",
+            chat: {
+                _id: chat._id,
+                title: chat.title,
+                workspace: chat.workspace,
+                createdAt: chat.createdAt,
+                updatedAt: chat.updatedAt,
+                lastMessageAt: chat.lastMessageAt
+            }
+        });
+
+    } catch (error) {
+        console.error("Rename chat error:", error);
+
+        return res.status(500).json({
+            message: "Failed to rename chat"
+        });
+    }
+};
+
+
+// Delete a conversation and its associated messages
+export const deleteChat = async (req, res) => {
+    try {
+        const { chatId } = req.params;
+        const userId = req.user.userId;
+
+        if (!mongoose.isValidObjectId(chatId)) {
+            return res.status(400).json({
+                message: "Invalid chat ID"
+            });
+        }
+
+        const chat = await Chat.findOne({
+            _id: chatId,
+            user: userId
+        });
+
+        if (!chat) {
+            return res.status(404).json({
+                message: "Chat not found"
+            });
+        }
+
+        await Message.deleteMany({
+            chat: chat._id
+        });
+
+        await Chat.deleteOne({
+            _id: chat._id,
+            user: userId
+        });
+
+        return res.status(200).json({
+            message: "Conversation deleted successfully",
+            chatId: chat._id
+        });
+
+    } catch (error) {
+        console.error("Delete chat error:", error);
+
+        return res.status(500).json({
+            message: "Failed to delete conversation"
         });
     }
 };
