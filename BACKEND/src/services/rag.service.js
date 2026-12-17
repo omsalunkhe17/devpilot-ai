@@ -1,9 +1,14 @@
 
 import retrieveRelevantChunks from "./retrieval.service.js";
-import generateAnswer from "./groq.service.js";
+import generateAnswer, { generateAnswerWithTitle } from "./groq.service.js";
 import Document from "../models/document.model.js";
+import { buildFallbackChatTitle } from "../utils/chatTitle.js";
 
-const generateRAGAnswer = async ({ question, workspaceId }) => {
+const generateRAGAnswer = async ({
+    question,
+    workspaceId,
+    includeTitle = false
+}) => {
     const relevantChunks = await retrieveRelevantChunks({
         question,
         workspaceId,
@@ -13,7 +18,10 @@ const generateRAGAnswer = async ({ question, workspaceId }) => {
     if (!relevantChunks.length) {
         return {
             answer: "I couldn't find relevant information in the uploaded documents.",
-            sources: []
+            sources: [],
+            generatedTitle: includeTitle
+                ? buildFallbackChatTitle(question)
+                : null
         };
     }
 
@@ -48,13 +56,26 @@ const generateRAGAnswer = async ({ question, workspaceId }) => {
         })
         .join("\n");
 
-    const answer = await generateAnswer({
-        question,
-        context
-    });
+    let answer;
+    let generatedTitle = null;
+
+    if (includeTitle) {
+        const result = await generateAnswerWithTitle({
+            question,
+            context
+        });
+        answer = result.answer;
+        generatedTitle = result.title || buildFallbackChatTitle(question);
+    } else {
+        answer = await generateAnswer({
+            question,
+            context
+        });
+    }
 
     return {
         answer,
+        generatedTitle,
         sources: relevantChunks.map((chunk, index) => ({
             sourceNumber: index + 1,
             documentId: chunk.documentId,

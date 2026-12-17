@@ -1,6 +1,7 @@
 import Groq from "groq-sdk";
+import { extractTitleAndAnswer } from "../utils/chatTitle.js";
 
-const generateAnswer = async ({ question, context }) => {
+const requestCompletion = async ({ question, context, includeTitle = false }) => {
   if (!question || !question.trim()) {
     throw new Error("Question is required");
   }
@@ -17,6 +18,13 @@ const generateAnswer = async ({ question, context }) => {
 
   const groq = new Groq({ apiKey });
 
+  const titleInstruction = includeTitle
+    ? `
+On the very first line of your response, output:
+TITLE: <concise 3-7 word conversation title summarizing the user's question>
+Then leave one blank line and write your answer.`
+    : "";
+
   const completion = await groq.chat.completions.create({
     model: "openai/gpt-oss-120b",
     messages: [
@@ -26,7 +34,7 @@ const generateAnswer = async ({ question, context }) => {
 Answer the user's question using only the supplied context.
 If the context does not contain the answer, clearly say that
 the uploaded documents do not provide enough information.
-Do not invent facts.`,
+Do not invent facts.${titleInstruction}`,
       },
       {
         role: "user",
@@ -42,6 +50,24 @@ ${question}`,
   });
 
   return completion.choices[0]?.message?.content || "";
+};
+
+export const generateAnswerWithTitle = async ({ question, context }) => {
+  const rawContent = await requestCompletion({
+    question,
+    context,
+    includeTitle: true,
+  });
+
+  return extractTitleAndAnswer(rawContent);
+};
+
+const generateAnswer = async ({ question, context }) => {
+  return requestCompletion({
+    question,
+    context,
+    includeTitle: false,
+  });
 };
 
 export default generateAnswer;

@@ -1,7 +1,7 @@
 
 import { useState } from "react";
 import { useDispatch } from "react-redux";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { setUser } from "./authSlice.js";
 import api from "../../services/api.js";
@@ -9,6 +9,8 @@ import api from "../../services/api.js";
 function Login() {
     const dispatch = useDispatch();
     const navigate = useNavigate();
+    const location = useLocation();
+    const successMessage = location.state?.successMessage || "";
 
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
@@ -79,12 +81,21 @@ function Login() {
                         </div>
 
                         <div>
-                            <label
-                                htmlFor="password"
-                                className="block text-sm text-zinc-300 mb-2"
-                            >
-                                Password
-                            </label>
+                            <div className="flex items-center justify-between mb-2">
+                                <label
+                                    htmlFor="password"
+                                    className="block text-sm text-zinc-300"
+                                >
+                                    Password
+                                </label>
+
+                                <Link
+                                    to="/forgot-password"
+                                    className="text-xs text-violet-400 hover:text-violet-300 font-medium"
+                                >
+                                    Forgot Password?
+                                </Link>
+                            </div>
                             <input
                                 id="password"
                                 type="password"
@@ -95,6 +106,12 @@ function Login() {
                                 required
                             />
                         </div>
+
+                        {successMessage && !error && (
+                            <p className="text-sm text-green-400 bg-green-400/10 border border-green-400/20 rounded-lg p-3">
+                                {successMessage}
+                            </p>
+                        )}
 
                         {error && (
                             <p className="text-sm text-red-400 bg-red-400/10 border border-red-400/20 rounded-lg p-3">

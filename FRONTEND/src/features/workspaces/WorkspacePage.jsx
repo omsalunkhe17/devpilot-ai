@@ -654,12 +654,36 @@ function WorkspacePage() {
       const result = response.data;
 
       if (result.chatId) {
+        const isCreatingNewChat = !activeChatId;
+
         setActiveChatId(result.chatId);
 
         localStorage.setItem(
           `devpilot-active-chat-${workspaceId}`,
           result.chatId,
         );
+
+        if (isCreatingNewChat && result.chatTitle) {
+          const nowIso = new Date().toISOString();
+
+          setWorkspaceChats((previousChats) => {
+            if (previousChats.some((item) => item._id === result.chatId)) {
+              return previousChats;
+            }
+
+            return [
+              {
+                _id: result.chatId,
+                title: result.chatTitle,
+                workspace: workspaceId,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                lastMessageAt: nowIso,
+              },
+              ...previousChats,
+            ];
+          });
+        }
 
         await fetchWorkspaceChats(true);
       }
@@ -1016,7 +1040,10 @@ function WorkspacePage() {
                     }
                     className="min-w-0 flex-1 px-2 py-2 text-left disabled:opacity-50"
                   >
-                    <span className="block truncate text-sm font-medium text-zinc-200">
+                    <span
+                      title={chat.title || "New Chat"}
+                      className="block truncate text-sm font-medium text-zinc-200"
+                    >
                       {chat.title || "New Chat"}
                     </span>
 

@@ -21,6 +21,21 @@ const userSchema = new mongoose.Schema(
             type: String,
             required: true,
             minlength: 6
+        },
+
+        resetPasswordToken: {
+            type: String,
+            default: null
+        },
+
+        resetPasswordExpires: {
+            type: Date,
+            default: null
+        },
+
+        tokenVersion: {
+            type: Number,
+            default: 0
         }
 
     },
@@ -29,16 +44,17 @@ const userSchema = new mongoose.Schema(
     }
 );
 
+export const hashPassword = async (plainPassword) => {
+    const salt = await bcrypt.genSalt(10);
+    return bcrypt.hash(plainPassword, salt);
+};
+
 userSchema.pre("save", async function (){
     if(!this.isModified("password")){
-        return next();
+        return;
     }
 
-    const salt = await bcrypt.genSalt(10);
-
-    this.password = await bcrypt.hash(this.password, salt);
-
-    
+    this.password = await hashPassword(this.password);
 })
 
 userSchema.methods.comparePassword = async function (password) {

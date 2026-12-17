@@ -4,6 +4,7 @@ import Workspace from "../models/workspace.model.js";
 import Chat from "../models/chat.model.js";
 import Message from "../models/message.model.js";
 import mongoose from "mongoose";
+import { buildFallbackChatTitle } from "../utils/chatTitle.js";
 
 export const askAI = async (req, res) => {
     try {
@@ -37,6 +38,7 @@ export const askAI = async (req, res) => {
         }
 
         let chat;
+        const isNewChat = !chatId;
 
         // Existing conversation
         if (chatId) {
@@ -58,11 +60,11 @@ export const askAI = async (req, res) => {
                 });
             }
         } else {
-            // Create new conversation
+            // Create new conversation with safe fallback title
             chat = await Chat.create({
                 user: userId,
                 workspace: workspaceId,
-                title: question.trim().slice(0, 60)
+                title: buildFallbackChatTitle(question)
             });
         }
 
@@ -73,11 +75,16 @@ export const askAI = async (req, res) => {
             content: question.trim()
         });
 
-        // Generate RAG answer
-        const result = await generateRAGAnswer({
+        // Generate RAG answer (and title only on initial chat creation)
+        const { generatedTitle, ...result } = await generateRAGAnswer({
             question: question.trim(),
-            workspaceId
+            workspaceId,
+            includeTitle: isNewChat
         });
+
+        if (isNewChat && generatedTitle) {
+            chat.title = generatedTitle;
+        }
 
         // Save assistant response and source references
         await Message.create({
@@ -94,6 +101,7 @@ export const askAI = async (req, res) => {
         return res.status(200).json({
             message: "Answer generated successfully",
             chatId: chat._id,
+            chatTitle: chat.title,
             ...result
         });
 
