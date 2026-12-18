@@ -31,10 +31,49 @@ const documentSchema = new mongoose.Schema(
       default: "",
     },
 
+    fileSize: {
+      type: Number,
+      default: 0,
+    },
+
+    mimeType: {
+      type: String,
+      default: "application/pdf",
+    },
+
+    totalPages: {
+      type: Number,
+      default: 0,
+    },
+
+    pages: [
+      {
+        pageNumber: {
+          type: Number,
+          required: true,
+        },
+        text: {
+          type: String,
+          default: "",
+        },
+      },
+    ],
+
     embeddingStatus: {
       type: String,
       enum: ["pending", "processing", "completed", "failed"],
       default: "pending",
+    },
+
+    processingStage: {
+      type: String,
+      enum: ["queued", "processing", "indexing", "completed", "failed"],
+      default: "queued",
+    },
+
+    processingError: {
+      type: String,
+      default: "",
     },
   },
   {

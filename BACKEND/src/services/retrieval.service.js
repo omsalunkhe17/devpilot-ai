@@ -51,7 +51,14 @@ const retrieveRelevantChunks = async ({
         .map((match) => ({
             score: match.score,
             documentId: match.metadata.documentId,
+            documentName:
+                typeof match.metadata.documentName === "string"
+                    ? match.metadata.documentName
+                    : null,
             chunkIndex: match.metadata.chunkIndex,
+            pageNumber: Number.isInteger(match.metadata.pageNumber)
+                ? match.metadata.pageNumber
+                : null,
             text: match.metadata.text.trim()
         }));
 

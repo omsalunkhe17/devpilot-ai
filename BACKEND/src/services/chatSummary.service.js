@@ -1,11 +1,12 @@
 import Chat from "../models/chat.model.js";
 import Message from "../models/message.model.js";
 import ragContextConfig from "../config/ragContext.config.js";
-import { summarizeConversation } from "./groq.service.js";
+import { summarizeConversationWithUsage } from "./groq.service.js";
+import { recordUsage } from "./usage.service.js";
 
 export const processChatSummaryJob = async (chatId) => {
     const chat = await Chat.findById(chatId)
-        .select("_id summary summaryLastMessageId summaryVersion")
+        .select("_id user workspace summary summaryLastMessageId summaryVersion")
         .lean();
 
     if (!chat) {
@@ -64,10 +65,11 @@ export const processChatSummaryJob = async (chatId) => {
         };
     }
 
-    const updatedSummary = await summarizeConversation({
-        existingSummary: chat.summary || "",
-        messagesToSummarize
-    });
+    const { summary: updatedSummary, usage } =
+        await summarizeConversationWithUsage({
+            existingSummary: chat.summary || "",
+            messagesToSummarize
+        });
 
     if (!updatedSummary || !updatedSummary.trim()) {
         throw new Error("Generated summary was empty");
@@ -102,6 +104,18 @@ export const processChatSummaryJob = async (chatId) => {
             reason: "Concurrent summary update detected"
         };
     }
+
+    await recordUsage({
+        userId: chat.user,
+        workspaceId: chat.workspace,
+        chatId: chat._id,
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        totalTokens: usage.totalTokens,
+        isEstimated: usage.isEstimated,
+        requestType: "summary",
+        status: "success"
+    });
 
     return {
         skipped: false,

@@ -43,6 +43,16 @@ const messageSchema = new mongoose.Schema(
 
                 sourceNumber: {
                     type: Number
+                },
+
+                pageNumber: {
+                    type: Number,
+                    default: null
+                },
+
+                snippet: {
+                    type: String,
+                    default: ""
                 }
             }
         ]

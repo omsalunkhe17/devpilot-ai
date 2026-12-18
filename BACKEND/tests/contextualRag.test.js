@@ -47,6 +47,7 @@ const { default: chatModel } = await importBackend("src/models/chat.model.js");
 const { default: messageModel } = await importBackend(
     "src/models/message.model.js"
 );
+const { default: usageModel } = await importBackend("src/models/usage.model.js");
 const { default: knowledgeIndex } = await importBackend(
     "src/services/pinecone.service.js"
 );
@@ -285,6 +286,12 @@ messageModel.deleteMany = async ({ chat }) => {
     }
     return { acknowledged: true };
 };
+
+usageModel.create = async (doc) => ({
+    _id: new mongoose.Types.ObjectId(),
+    createdAt: new Date(),
+    ...doc
+});
 
 // Track calls to Pinecone and Groq
 let pineconeQueries = [];

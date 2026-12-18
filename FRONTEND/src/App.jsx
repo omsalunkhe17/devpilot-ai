@@ -18,6 +18,7 @@ import ForgotPassword from "./features/auth/ForgotPassword.jsx";
 import ResetPassword from "./features/auth/ResetPassword.jsx";
 import WorkspaceDashboard from "./features/workspaces/WorkspaceDashboard.jsx";
 import WorkspacePage from "./features/workspaces/WorkspacePage.jsx";
+import UsageDashboard from "./features/usage/UsageDashboard.jsx";
 import api from "./services/api.js";
 
 function ProtectedLayout() {
@@ -69,10 +70,27 @@ function ProtectedLayout() {
 
     return (
         <div className="min-h-screen bg-zinc-950 text-white">
-            <header className="border-b border-zinc-800 px-6 py-4 flex items-center justify-between">
-                <Link to="/" className="text-xl font-bold">
-                    DevPilot <span className="text-violet-400">AI</span>
-                </Link>
+            <header className="border-b border-zinc-800 px-6 py-4 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-6">
+                    <Link to="/" className="text-xl font-bold">
+                        DevPilot <span className="text-violet-400">AI</span>
+                    </Link>
+
+                    <nav className="flex items-center gap-4 text-sm">
+                        <Link
+                            to="/"
+                            className="text-zinc-400 hover:text-white transition"
+                        >
+                            Workspaces
+                        </Link>
+                        <Link
+                            to="/usage"
+                            className="text-zinc-400 hover:text-white transition"
+                        >
+                            Usage
+                        </Link>
+                    </nav>
+                </div>
 
                 <div className="flex items-center gap-4">
                     <span className="text-sm text-zinc-400">
@@ -127,6 +145,11 @@ function AppRoutes() {
                 <Route
                     path="/workspaces/:workspaceId"
                     element={<WorkspacePage />}
+                />
+
+                <Route
+                    path="/usage"
+                    element={<UsageDashboard />}
                 />
             </Route>
 

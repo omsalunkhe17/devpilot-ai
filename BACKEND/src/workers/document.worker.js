@@ -5,6 +5,7 @@ import { Worker } from "bullmq";
 import documentModel from "../models/document.model.js";
 import generateDocumentEmbeddings from "../services/documentEmbedding.service.js";
 import storeDocumentChunks from "../services/vectorStore.service.js";
+import { sanitizeProcessingError } from "../utils/pdfExtractor.js";
 
 const worker = new Worker(
     "document-indexing",
@@ -23,19 +24,28 @@ const worker = new Worker(
             }
 
             document.embeddingStatus = "processing";
+            document.processingStage = "processing";
+            document.processingError = "";
             await document.save();
 
-            const chunks = await generateDocumentEmbeddings(
-                document.extractedText
-            );
+            const chunks = await generateDocumentEmbeddings({
+                extractedText: document.extractedText,
+                pages: document.pages
+            });
+
+            document.processingStage = "indexing";
+            await document.save();
 
             const result = await storeDocumentChunks({
                 documentId: document._id,
                 workspaceId: document.workspace,
+                documentName: document.name,
                 chunks
             });
 
             document.embeddingStatus = "completed";
+            document.processingStage = "completed";
+            document.processingError = "";
             await document.save();
 
             return {
@@ -71,11 +81,15 @@ worker.on("failed", async (job, error) => {
     console.error(`Document indexing failed: ${job?.id}`, error.message);
 
     // Only mark failed when all configured attempts are exhausted
-    if (job && job.attemptsMade >= job.opts.attempts) {
+    if (job && job.attemptsMade >= (job.opts?.attempts ?? 1)) {
         try {
             await documentModel.findByIdAndUpdate(
                 job.data.documentId,
-                { embeddingStatus: "failed" }
+                {
+                    embeddingStatus: "failed",
+                    processingStage: "failed",
+                    processingError: sanitizeProcessingError(error)
+                }
             );
         } catch (dbError) {
             console.error(

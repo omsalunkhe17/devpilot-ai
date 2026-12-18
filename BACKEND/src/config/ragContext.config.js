@@ -3,6 +3,11 @@ const parsePositiveInt = (rawValue, fallback) => {
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+const parseNonNegativeFloat = (rawValue, fallback) => {
+    const parsed = Number.parseFloat(rawValue);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+};
+
 const ragContextConfig = {
     modelName: process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-120b",
     maxInputTokens: parsePositiveInt(process.env.RAG_MAX_INPUT_TOKENS, 8000),
@@ -56,7 +61,15 @@ const ragContextConfig = {
         process.env.CHAT_LOCK_TTL_SECONDS,
         60
     ),
-    retrievalTopK: parsePositiveInt(process.env.RAG_RETRIEVAL_TOP_K, 4)
+    retrievalTopK: parsePositiveInt(process.env.RAG_RETRIEVAL_TOP_K, 4),
+    inputCostPer1MTokens: parseNonNegativeFloat(
+        process.env.AI_INPUT_COST_PER_1M_TOKENS,
+        0
+    ),
+    outputCostPer1MTokens: parseNonNegativeFloat(
+        process.env.AI_OUTPUT_COST_PER_1M_TOKENS,
+        0
+    )
 };
 
 export default ragContextConfig;

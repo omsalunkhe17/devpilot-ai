@@ -1,7 +1,8 @@
 import Groq from "groq-sdk";
 import ragContextConfig from "../config/ragContext.config.js";
-import { extractTitleAndAnswer } from "../utils/chatTitle.js";
-import { truncateToTokenBudget } from "../utils/tokenBudget.js";
+import { extractTitleAndAnswer, sanitizeChatTitle } from "../utils/chatTitle.js";
+import { estimateTokens, truncateToTokenBudget } from "../utils/tokenBudget.js";
+import { normalizeUsageMetrics } from "./usage.service.js";
 
 const getGroqClient = () => {
   const apiKey = process.env.GROQ_API_KEY;
@@ -36,7 +37,7 @@ const normalizeConversationHistory = (conversationHistory = []) => {
     }));
 };
 
-const requestCompletion = async ({
+const buildCompletionMessages = ({
   question,
   context = "",
   conversationHistory = [],
@@ -47,8 +48,6 @@ const requestCompletion = async ({
   if (!question || !question.trim()) {
     throw new Error("Question is required");
   }
-
-  const groq = getGroqClient();
 
   const titleInstruction = includeTitle
     ? `
@@ -98,6 +97,34 @@ Current question:
 ${question.trim()}`,
   });
 
+  return messages;
+};
+
+const estimateMessagesPromptTokens = (messages) => {
+  return messages.reduce(
+    (sum, msg) => sum + estimateTokens(msg.content || "") + 6,
+    0
+  );
+};
+
+const requestCompletionWithUsage = async ({
+  question,
+  context = "",
+  conversationHistory = [],
+  summary = "",
+  includeTitle = false,
+  hasRetrievedDocs = Boolean(context && context.trim()),
+}) => {
+  const groq = getGroqClient();
+  const messages = buildCompletionMessages({
+    question,
+    context,
+    conversationHistory,
+    summary,
+    includeTitle,
+    hasRetrievedDocs,
+  });
+
   const completion = await groq.chat.completions.create({
     model: ragContextConfig.modelName,
     messages,
@@ -111,19 +138,169 @@ ${question.trim()}`,
     throw new Error("Groq returned an empty response");
   }
 
-  return content;
+  const usage = normalizeUsageMetrics({
+    providerUsage: completion.usage || completion.x_groq?.usage || null,
+    estimatedPromptTokens: estimateMessagesPromptTokens(messages),
+    estimatedCompletionTokens: estimateTokens(content),
+  });
+
+  return { content, usage };
 };
 
 export const generateAnswerWithTitle = async (params) => {
-  const rawContent = await requestCompletion({
+  const { content, usage } = await requestCompletionWithUsage({
     ...params,
     includeTitle: true,
   });
 
-  return extractTitleAndAnswer(rawContent);
+  const parsed = extractTitleAndAnswer(content);
+  return {
+    ...parsed,
+    usage,
+  };
 };
 
-export const summarizeConversation = async ({
+export const generateAnswerWithUsage = async (params) => {
+  const { content, usage } = await requestCompletionWithUsage({
+    ...params,
+    includeTitle: false,
+  });
+
+  return {
+    answer: content,
+    usage,
+  };
+};
+
+export const streamAnswer = async ({
+  question,
+  context = "",
+  conversationHistory = [],
+  summary = "",
+  includeTitle = false,
+  hasRetrievedDocs = Boolean(context && context.trim()),
+  signal,
+  onToken,
+}) => {
+  const groq = getGroqClient();
+  const messages = buildCompletionMessages({
+    question,
+    context,
+    conversationHistory,
+    summary,
+    includeTitle,
+    hasRetrievedDocs,
+  });
+
+  const stream = await groq.chat.completions.create(
+    {
+      model: ragContextConfig.modelName,
+      messages,
+      temperature: 0.2,
+      max_completion_tokens: ragContextConfig.maxCompletionTokens,
+      stream: true,
+    },
+    signal ? { signal } : undefined
+  );
+
+  let fullRaw = "";
+  let providerUsage = null;
+  let headerResolved = !includeTitle;
+  let titleBuffer = "";
+  let parsedTitle = null;
+  let emittedAnswer = "";
+
+  const emitAnswerDelta = (delta) => {
+    if (!delta) return;
+    emittedAnswer += delta;
+    if (typeof onToken === "function") {
+      onToken(delta);
+    }
+  };
+
+  for await (const chunk of stream) {
+    if (signal?.aborted) {
+      break;
+    }
+
+    if (chunk.x_groq?.error) {
+      throw new Error(chunk.x_groq.error);
+    }
+
+    const chunkUsage = chunk.x_groq?.usage || chunk.usage;
+    if (chunkUsage) {
+      providerUsage = chunkUsage;
+    }
+
+    const delta = chunk.choices?.[0]?.delta?.content || "";
+    if (!delta) {
+      continue;
+    }
+
+    fullRaw += delta;
+
+    if (headerResolved) {
+      emitAnswerDelta(delta);
+      continue;
+    }
+
+    titleBuffer += delta;
+    const trimmedStart = titleBuffer.trimStart();
+
+    if (
+      trimmedStart.length >= 6 &&
+      !/^title:/i.test(trimmedStart)
+    ) {
+      headerResolved = true;
+      emitAnswerDelta(titleBuffer);
+      titleBuffer = "";
+      continue;
+    }
+
+    const headerMatch = titleBuffer.match(
+      /^\s*TITLE:\s*(.+?)(?:\r?\n\s*\r?\n|\r?\n)([\s\S]*)$/i
+    );
+
+    if (headerMatch) {
+      const remainder = headerMatch[2].replace(/^---\s*\r?\n/, "");
+      // Wait until separator line or first real character if only "---" arrived
+      if (/^---?\s*$/.test(remainder.trim()) && titleBuffer.length < 160) {
+        continue;
+      }
+      headerResolved = true;
+      parsedTitle = sanitizeChatTitle(headerMatch[1]) || null;
+      const cleanStart = remainder.replace(/^\s*\r?\n/, "");
+      emitAnswerDelta(cleanStart);
+      titleBuffer = "";
+    }
+  }
+
+  if (!headerResolved && titleBuffer) {
+    const parsed = extractTitleAndAnswer(titleBuffer);
+    parsedTitle = parsed.title;
+    emitAnswerDelta(parsed.answer);
+  }
+
+  const finalAnswer = emittedAnswer.trim();
+
+  if (!finalAnswer && !signal?.aborted) {
+    throw new Error("Groq returned an empty response");
+  }
+
+  const usage = normalizeUsageMetrics({
+    providerUsage,
+    estimatedPromptTokens: estimateMessagesPromptTokens(messages),
+    estimatedCompletionTokens: estimateTokens(fullRaw || finalAnswer),
+  });
+
+  return {
+    answer: finalAnswer,
+    title: parsedTitle,
+    usage,
+  };
+};
+
+export const summarizeConversationWithUsage = async ({
   existingSummary = "",
   messagesToSummarize = [],
 }) => {
@@ -152,24 +329,26 @@ export const summarizeConversation = async ({
         )}\n\n`
       : "";
 
-  const completion = await groq.chat.completions.create({
-    model: ragContextConfig.modelName,
-    messages: [
-      {
-        role: "system",
-        content: `You maintain a concise rolling summary of a technical conversation.
+  const messages = [
+    {
+      role: "system",
+      content: `You maintain a concise rolling summary of a technical conversation.
 Merge the existing summary (if any) with the newly archived messages into one updated summary.
 Preserve:
 - Key facts, definitions, and technical decisions
 - Exact names of technologies, files, APIs, and entities
 - User requirements, preferences, and unresolved questions
 Be concise and factual. Do not invent information or add commentary.`,
-      },
-      {
-        role: "user",
-        content: `${existingBlock}Additional older messages to fold into the summary:\n${boundedTranscript}`,
-      },
-    ],
+    },
+    {
+      role: "user",
+      content: `${existingBlock}Additional older messages to fold into the summary:\n${boundedTranscript}`,
+    },
+  ];
+
+  const completion = await groq.chat.completions.create({
+    model: ragContextConfig.modelName,
+    messages,
     temperature: 0.1,
     max_completion_tokens: ragContextConfig.summaryMaxTokens,
   });
@@ -180,14 +359,31 @@ Be concise and factual. Do not invent information or add commentary.`,
     throw new Error("Groq returned an empty conversation summary");
   }
 
-  return truncateToTokenBudget(summary, ragContextConfig.summaryTokenBudget);
+  const boundedSummary = truncateToTokenBudget(
+    summary,
+    ragContextConfig.summaryTokenBudget
+  );
+
+  const usage = normalizeUsageMetrics({
+    providerUsage: completion.usage || completion.x_groq?.usage || null,
+    estimatedPromptTokens: estimateMessagesPromptTokens(messages),
+    estimatedCompletionTokens: estimateTokens(boundedSummary),
+  });
+
+  return {
+    summary: boundedSummary,
+    usage,
+  };
+};
+
+export const summarizeConversation = async (params) => {
+  const { summary } = await summarizeConversationWithUsage(params);
+  return summary;
 };
 
 const generateAnswer = async (params) => {
-  return requestCompletion({
-    ...params,
-    includeTitle: false,
-  });
+  const { answer } = await generateAnswerWithUsage(params);
+  return answer;
 };
 
 export default generateAnswer;

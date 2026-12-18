@@ -1,9 +1,12 @@
 
 import knowledgeIndex from "./pinecone.service.js";
 
+const UPSERT_BATCH_SIZE = 100;
+
 const storeDocumentChunks = async ({
     documentId,
     workspaceId,
+    documentName,
     chunks
 }) => {
     if (!documentId || !workspaceId) {
@@ -20,14 +23,20 @@ const storeDocumentChunks = async ({
         metadata: {
             documentId: String(documentId),
             workspaceId: String(workspaceId),
+            ...(documentName ? { documentName: String(documentName) } : {}),
             chunkIndex: chunk.chunkIndex,
+            ...(Number.isInteger(chunk.pageNumber)
+                ? { pageNumber: chunk.pageNumber }
+                : {}),
             text: chunk.text
         }
     }));
 
-    await knowledgeIndex.upsert({
-        records
-    });
+    for (let i = 0; i < records.length; i += UPSERT_BATCH_SIZE) {
+        await knowledgeIndex.upsert({
+            records: records.slice(i, i + UPSERT_BATCH_SIZE)
+        });
+    }
 
     return {
         storedCount: records.length

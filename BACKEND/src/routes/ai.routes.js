@@ -1,17 +1,29 @@
 
 import express from "express";
-import { askAI } from "../controllers/ai.controller.js";
+import {
+    askAI,
+    streamAskAI,
+    getWorkspaceSuggestions
+} from "../controllers/ai.controller.js";
 import {
     getChatMessages,
     getWorkspaceChats,
     renameChat,
-    deleteChat
+    deleteChat,
+    exportChat
 } from "../controllers/chat.controller.js";
 import { authUser } from "../middleware/auth.middleware.js";
 
 const router = express.Router();
 
 router.post("/ask", authUser, askAI);
+router.post("/ask/stream", authUser, streamAskAI);
+
+router.get(
+    "/workspaces/:workspaceId/suggestions",
+    authUser,
+    getWorkspaceSuggestions
+);
 
 // Get all chats in a workspace
 router.get(
@@ -25,6 +37,13 @@ router.get(
     "/chats/:chatId/messages",
     authUser,
     getChatMessages
+);
+
+// Export a conversation (pdf | md | txt)
+router.get(
+    "/chats/:chatId/export",
+    authUser,
+    exportChat
 );
 
 // Rename a conversation

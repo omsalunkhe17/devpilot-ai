@@ -3,6 +3,11 @@ import mongoose from "mongoose";
 import Chat from "../models/chat.model.js";
 import Message from "../models/message.model.js";
 import Workspace from "../models/workspace.model.js";
+import {
+    streamMarkdownExport,
+    streamPdfExport,
+    streamTextExport
+} from "../services/exportChat.service.js";
 
 // Get all chats belonging to a workspace
 export const getWorkspaceChats = async (req, res) => {
@@ -252,5 +257,91 @@ export const deleteChat = async (req, res) => {
         return res.status(500).json({
             message: "Failed to delete conversation"
         });
+    }
+};
+
+
+// Export a complete conversation in md, txt, or pdf format
+export const exportChat = async (req, res) => {
+    try {
+        const { chatId } = req.params;
+        const userId = req.user.userId;
+        const format = String(req.query.format || "md").toLowerCase();
+        const workspaceIdFilter = req.query.workspaceId;
+
+        if (!["md", "txt", "pdf"].includes(format)) {
+            return res.status(400).json({
+                message: "Unsupported export format. Use pdf, md, or txt."
+            });
+        }
+
+        if (!mongoose.isValidObjectId(chatId)) {
+            return res.status(400).json({
+                message: "Invalid chat ID"
+            });
+        }
+
+        const chat = await Chat.findOne({
+            _id: chatId,
+            user: userId
+        })
+            .select("_id title workspace")
+            .lean();
+
+        if (!chat) {
+            return res.status(404).json({
+                message: "Chat not found"
+            });
+        }
+
+        if (
+            workspaceIdFilter &&
+            String(chat.workspace) !== String(workspaceIdFilter)
+        ) {
+            return res.status(404).json({
+                message: "Chat not found"
+            });
+        }
+
+        const workspace = await Workspace.findOne({
+            _id: chat.workspace,
+            owner: userId
+        })
+            .select("_id name")
+            .lean();
+
+        if (!workspace) {
+            return res.status(404).json({
+                message: "Workspace not found"
+            });
+        }
+
+        const exportedAt = new Date();
+        const exportParams = {
+            res,
+            chat,
+            workspaceName: workspace.name,
+            exportedAt
+        };
+
+        if (format === "pdf") {
+            return await streamPdfExport(exportParams);
+        }
+
+        if (format === "txt") {
+            return await streamTextExport(exportParams);
+        }
+
+        return await streamMarkdownExport(exportParams);
+    } catch (error) {
+        console.error("Export chat error:", error.message);
+
+        if (!res.headersSent) {
+            return res.status(500).json({
+                message: "Failed to export conversation"
+            });
+        }
+
+        res.end();
     }
 };

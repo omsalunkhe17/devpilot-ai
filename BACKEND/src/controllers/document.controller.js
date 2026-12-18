@@ -1,23 +1,102 @@
 
-import pdfParse from "pdf-parse/lib/pdf-parse.js";
-
 import workspaceModel from "../models/workspace.model.js";
 import documentModel from "../models/document.model.js";
 
 import splitTextIntoChunks from "../utils/textSplitter.js";
 import generateDocumentEmbeddings from "../services/documentEmbedding.service.js";
 import storeDocumentChunks from "../services/vectorStore.service.js";
+import {
+    classifyPdfError,
+    extractPdfContent
+} from "../utils/pdfExtractor.js";
 
 import deleteDocumentVectors from "../services/deleteDocumentVectors.service.js";
 import removeDocumentJob from "../queues/removeDocumentJob.js";
-import documentQueue from "../queues/document.queue.js";
+import documentQueue, {
+    enqueueDocumentIndexing
+} from "../queues/document.queue.js";
 
-import { enqueueDocumentIndexing } from "../queues/document.queue.js";
+const toPublicDocument = (document) => ({
+    _id: document._id,
+    name: document.name,
+    workspace: document.workspace,
+    status: document.status,
+    fileSize: document.fileSize || 0,
+    mimeType: document.mimeType || "application/pdf",
+    totalPages: document.totalPages || 0,
+    embeddingStatus: document.embeddingStatus,
+    processingStage: document.processingStage || "queued",
+    processingError: document.processingError || "",
+    createdAt: document.createdAt
+});
+
+const processSingleUploadedFile = async ({ file, workspace, userId }) => {
+    let parsedPdf;
+
+    try {
+        parsedPdf = await extractPdfContent(file.buffer);
+    } catch (pdfError) {
+        return {
+            ok: false,
+            statusCode: 400,
+            fileName: file.originalname,
+            message: classifyPdfError(pdfError)
+        };
+    }
+
+    if (!parsedPdf.extractedText) {
+        return {
+            ok: false,
+            statusCode: 400,
+            fileName: file.originalname,
+            message: "No readable text found in this PDF"
+        };
+    }
+
+    const document = await documentModel.create({
+        name: file.originalname,
+        workspace: workspace._id,
+        owner: userId,
+        status: "completed",
+        fileSize: file.size || file.buffer?.length || 0,
+        mimeType: file.mimetype || "application/pdf",
+        totalPages: parsedPdf.totalPages,
+        pages: parsedPdf.pages,
+        embeddingStatus: "pending",
+        processingStage: "queued",
+        processingError: "",
+        extractedText: parsedPdf.extractedText
+    });
+
+    try {
+        await enqueueDocumentIndexing(document._id);
+    } catch (queueError) {
+        document.embeddingStatus = "failed";
+        document.processingStage = "failed";
+        document.processingError =
+            "Document uploaded, but background indexing could not be scheduled. Please retry.";
+        await document.save();
+
+        console.error("Queue insertion error:", queueError);
+
+        return {
+            ok: false,
+            statusCode: 503,
+            fileName: file.originalname,
+            document: toPublicDocument(document),
+            message: "Document uploaded, but indexing could not be scheduled"
+        };
+    }
+
+    return {
+        ok: true,
+        statusCode: 201,
+        document: toPublicDocument(document)
+    };
+};
 
 // 1. Upload document and enqueue indexing
 export const uploadDocument = async (req, res) => {
-    let document;
-
     try {
         if (!req.file) {
             return res.status(400).json({
@@ -38,57 +117,111 @@ export const uploadDocument = async (req, res) => {
             });
         }
 
-        const pdfData = await pdfParse(req.file.buffer);
-        const extractedText = pdfData.text.trim();
-
-        if (!extractedText) {
-            return res.status(400).json({
-                message: "No readable text found in this PDF"
-            });
-        }
-
-        document = await documentModel.create({
-            name: req.file.originalname,
-            workspace: workspace._id,
-            owner: req.user.userId,
-            status: "completed",
-            embeddingStatus: "pending",
-            extractedText
+        const outcome = await processSingleUploadedFile({
+            file: req.file,
+            workspace,
+            userId: req.user.userId
         });
 
-        try {
-            await enqueueDocumentIndexing(document._id);
-        } catch (queueError) {
-            document.embeddingStatus = "failed";
-            await document.save();
-
-            console.error("Queue insertion error:", queueError);
-
-            return res.status(503).json({
-                message: "Document uploaded, but indexing could not be scheduled",
-                documentId: String(document._id),
-                embeddingStatus: document.embeddingStatus
+        if (!outcome.ok) {
+            return res.status(outcome.statusCode).json({
+                message: outcome.message,
+                documentId: outcome.document
+                    ? String(outcome.document._id)
+                    : undefined,
+                embeddingStatus: outcome.document?.embeddingStatus,
+                document: outcome.document
             });
         }
 
         return res.status(201).json({
             message: "Document uploaded and indexing queued",
-            document: {
-                _id: document._id,
-                name: document.name,
-                workspace: document.workspace,
-                status: document.status,
-                embeddingStatus: document.embeddingStatus,
-                createdAt: document.createdAt
-            }
+            document: outcome.document
         });
 
     } catch (error) {
+        if (error.name === "CastError") {
+            return res.status(400).json({
+                message: "Invalid workspace ID"
+            });
+        }
+
         console.error("Document upload error:", error);
 
         return res.status(500).json({
-            message: "Failed to upload document",
-            documentId: document ? String(document._id) : undefined
+            message: "Failed to upload document"
+        });
+    }
+};
+
+// 1b. Bulk upload PDF documents
+export const uploadDocumentsBulk = async (req, res) => {
+    try {
+        const files = req.files || [];
+
+        if (!files.length) {
+            return res.status(400).json({
+                message: "Please select at least one PDF file"
+            });
+        }
+
+        const { workspaceId } = req.params;
+
+        const workspace = await workspaceModel.findOne({
+            _id: workspaceId,
+            owner: req.user.userId
+        });
+
+        if (!workspace) {
+            return res.status(404).json({
+                message: "Workspace not found"
+            });
+        }
+
+        const uploaded = [];
+        const failed = [];
+
+        for (const file of files) {
+            const outcome = await processSingleUploadedFile({
+                file,
+                workspace,
+                userId: req.user.userId
+            });
+
+            if (outcome.ok) {
+                uploaded.push(outcome.document);
+            } else {
+                failed.push({
+                    fileName: outcome.fileName,
+                    message: outcome.message,
+                    document: outcome.document
+                });
+            }
+        }
+
+        const statusCode = uploaded.length > 0 ? 201 : 400;
+
+        return res.status(statusCode).json({
+            message:
+                uploaded.length > 0 && failed.length === 0
+                    ? `${uploaded.length} document${uploaded.length === 1 ? "" : "s"} uploaded and queued`
+                    : uploaded.length > 0
+                      ? `${uploaded.length} uploaded, ${failed.length} failed`
+                      : "All selected documents failed validation",
+            uploaded,
+            failed
+        });
+    } catch (error) {
+        if (error.name === "CastError") {
+            return res.status(400).json({
+                message: "Invalid workspace ID"
+            });
+        }
+
+        console.error("Bulk document upload error:", error);
+
+        return res.status(500).json({
+            message: "Failed to upload documents"
         });
     }
 };
@@ -115,7 +248,7 @@ export const getWorkspaceDocuments = async (req, res) => {
                 workspace: workspace._id,
                 owner: req.user.userId
             })
-            .select("-extractedText")
+            .select("-extractedText -pages")
             .sort({ createdAt: -1 });
 
         return res.status(200).json({
@@ -212,19 +345,25 @@ export const embedDocument = async (req, res) => {
         }
 
         document.embeddingStatus = "processing";
+        document.processingStage = "processing";
+        document.processingError = "";
         await document.save();
 
-        const chunks = await generateDocumentEmbeddings(
-            document.extractedText
-        );
+        const chunks = await generateDocumentEmbeddings({
+            extractedText: document.extractedText,
+            pages: document.pages
+        });
 
         const result = await storeDocumentChunks({
             documentId: document._id,
             workspaceId: document.workspace,
+            documentName: document.name,
             chunks
         });
 
         document.embeddingStatus = "completed";
+        document.processingStage = "completed";
+        document.processingError = "";
         await document.save();
 
         return res.status(200).json({
@@ -289,13 +428,17 @@ export const retryDocumentIndexing = async (req, res) => {
                     embeddingStatus: "failed"
                 },
                 {
-                    $set: { embeddingStatus: "pending" }
+                    $set: {
+                        embeddingStatus: "pending",
+                        processingStage: "queued",
+                        processingError: ""
+                    }
                 },
                 {
                     new: true
                 }
             )
-            .select("-extractedText");
+            .select("-extractedText -pages");
 
         if (!document) {
             return res.status(409).json({
@@ -313,7 +456,12 @@ export const retryDocumentIndexing = async (req, res) => {
                         embeddingStatus: "pending"
                     },
                     {
-                        $set: { embeddingStatus: "failed" }
+                        $set: {
+                            embeddingStatus: "failed",
+                            processingStage: "failed",
+                            processingError:
+                                "Failed to schedule background indexing retry. Please try again."
+                        }
                     }
                 );
             } catch (revertError) {
@@ -334,14 +482,7 @@ export const retryDocumentIndexing = async (req, res) => {
 
         return res.status(200).json({
             message: "Document indexing retry queued",
-            document: {
-                _id: document._id,
-                name: document.name,
-                workspace: document.workspace,
-                status: document.status,
-                embeddingStatus: document.embeddingStatus,
-                createdAt: document.createdAt
-            }
+            document: toPublicDocument(document)
         });
 
     } catch (error) {
@@ -418,6 +559,76 @@ export const deleteDocument = async (req, res) => {
 
         return res.status(500).json({
             message: "Failed to delete document"
+        });
+    }
+};
+
+// 7. Secure document preview (extracted pages / text only, never raw filesystem paths)
+export const previewDocument = async (req, res) => {
+    try {
+        const { documentId } = req.params;
+
+        const document = await documentModel.findOne({
+            _id: documentId,
+            owner: req.user.userId
+        });
+
+        if (!document) {
+            return res.status(404).json({
+                message: "Document not found"
+            });
+        }
+
+        const workspace = await workspaceModel
+            .findOne({
+                _id: document.workspace,
+                owner: req.user.userId
+            })
+            .select("_id name");
+
+        if (!workspace) {
+            return res.status(404).json({
+                message: "Workspace not found"
+            });
+        }
+
+        const pages =
+            Array.isArray(document.pages) && document.pages.length > 0
+                ? document.pages.map((page) => ({
+                      pageNumber: page.pageNumber,
+                      text: page.text
+                  }))
+                : [];
+
+        return res.status(200).json({
+            document: {
+                _id: document._id,
+                name: document.name,
+                workspace: document.workspace,
+                workspaceName: workspace.name,
+                fileSize: document.fileSize || 0,
+                mimeType: document.mimeType || "application/pdf",
+                totalPages: document.totalPages || pages.length,
+                hasPageNumbers: pages.length > 0,
+                pages,
+                extractedText:
+                    pages.length === 0 ? document.extractedText || "" : "",
+                embeddingStatus: document.embeddingStatus,
+                processingStage: document.processingStage || "queued",
+                createdAt: document.createdAt
+            }
+        });
+    } catch (error) {
+        if (error.name === "CastError") {
+            return res.status(400).json({
+                message: "Invalid document ID"
+            });
+        }
+
+        console.error("Document preview error:", error);
+
+        return res.status(500).json({
+            message: "Failed to load document preview"
         });
     }
 };
