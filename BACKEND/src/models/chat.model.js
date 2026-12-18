@@ -33,6 +33,17 @@ const chatSchema = new mongoose.Schema(
             default: null
         },
 
+        summaryLastMessageId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Message",
+            default: null
+        },
+
+        summaryVersion: {
+            type: Number,
+            default: 0
+        },
+
         lastMessageAt: {
             type: Date,
             default: Date.now

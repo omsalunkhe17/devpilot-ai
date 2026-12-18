@@ -54,7 +54,13 @@ const messageSchema = new mongoose.Schema(
 
 messageSchema.index({
     chat: 1,
-    createdAt: -1
+    createdAt: -1,
+    _id: -1
+});
+
+messageSchema.index({
+    chat: 1,
+    _id: -1
 });
 
 const messageModel = mongoose.model("Message", messageSchema);

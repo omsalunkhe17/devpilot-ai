@@ -609,36 +609,42 @@ function WorkspacePage() {
     }
   };
 
-  // Ask AI
-  const handleAskAI = async (event) => {
-    event.preventDefault();
+  // Submit question to AI assistant (used by both form submit and failed-message retry)
+  const handleSubmitChatQuestion = async (question, retryClientId = null) => {
+    const trimmedQuestion = question.trim();
 
-    const question = chatQuestion.trim();
-
-    if (!question || chatSending || historyLoading || deletingChatId) {
+    if (!trimmedQuestion || chatSending || historyLoading || deletingChatId) {
       return;
     }
 
     setChatError("");
     setChatSending(true);
-    setChatQuestion("");
 
-    const clientMessageId =
-      `local-${Date.now()}-${Math.random()}`;
+    if (!retryClientId) {
+      setChatQuestion("");
+    }
 
-    // Optimistically display user message
-    setChatMessages((prev) => [
-      ...prev,
-      {
-        clientId: clientMessageId,
-        role: "user",
-        content: question,
-      },
-    ]);
+    const clientMessageId = `local-${Date.now()}-${Math.random()}`;
+
+    // Optimistically display user message (replacing failed entry on retry)
+    setChatMessages((prev) => {
+      const filtered = retryClientId
+        ? prev.filter((msg) => msg.clientId !== retryClientId)
+        : prev;
+
+      return [
+        ...filtered,
+        {
+          clientId: clientMessageId,
+          role: "user",
+          content: trimmedQuestion,
+        },
+      ];
+    });
 
     try {
       const payload = {
-        question,
+        question: trimmedQuestion,
         workspaceId,
       };
 
@@ -646,10 +652,7 @@ function WorkspacePage() {
         payload.chatId = activeChatId;
       }
 
-      const response = await api.post(
-        "/ai/ask",
-        payload,
-      );
+      const response = await api.post("/ai/ask", payload);
 
       const result = response.data;
 
@@ -698,6 +701,14 @@ function WorkspacePage() {
         },
       ]);
     } catch (error) {
+      setChatMessages((prev) =>
+        prev.map((msg) =>
+          msg.clientId === clientMessageId
+            ? { ...msg, failed: true }
+            : msg,
+        ),
+      );
+
       setChatError(
         error.response?.data?.message ||
           "Failed to generate an answer. Please try again.",
@@ -705,6 +716,12 @@ function WorkspacePage() {
     } finally {
       setChatSending(false);
     }
+  };
+
+  // Ask AI
+  const handleAskAI = async (event) => {
+    event.preventDefault();
+    await handleSubmitChatQuestion(chatQuestion);
   };
 
   if (loading) {
@@ -1164,6 +1181,28 @@ function WorkspacePage() {
                   <p className="whitespace-pre-wrap text-sm leading-6 text-zinc-200">
                     {message.content}
                   </p>
+
+                  {message.role === "user" && message.failed && (
+                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-red-500/20 pt-2">
+                      <span className="text-xs text-red-400">
+                        Message failed to get an AI response.
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleSubmitChatQuestion(
+                            message.content,
+                            message.clientId,
+                          )
+                        }
+                        disabled={chatSending || historyLoading}
+                        className="rounded-lg border border-violet-500/30 bg-violet-600/20 px-3 py-1 text-xs font-medium text-violet-300 transition hover:bg-violet-600/30 disabled:opacity-50"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
 
                   {/* Sources */}
                   {message.role === "assistant" &&

@@ -1,22 +1,54 @@
 import Groq from "groq-sdk";
+import ragContextConfig from "../config/ragContext.config.js";
 import { extractTitleAndAnswer } from "../utils/chatTitle.js";
+import { truncateToTokenBudget } from "../utils/tokenBudget.js";
 
-const requestCompletion = async ({ question, context, includeTitle = false }) => {
-  if (!question || !question.trim()) {
-    throw new Error("Question is required");
-  }
-
-  if (!context || !context.trim()) {
-    throw new Error("Context is required");
-  }
-
+const getGroqClient = () => {
   const apiKey = process.env.GROQ_API_KEY;
 
   if (!apiKey) {
     throw new Error("GROQ_API_KEY is missing from .env");
   }
 
-  const groq = new Groq({ apiKey });
+  return new Groq({
+    apiKey,
+    timeout: ragContextConfig.groqTimeoutMs,
+    maxRetries: 2,
+  });
+};
+
+const normalizeConversationHistory = (conversationHistory = []) => {
+  if (!Array.isArray(conversationHistory)) {
+    return [];
+  }
+
+  return conversationHistory
+    .filter(
+      (msg) =>
+        msg &&
+        (msg.role === "user" || msg.role === "assistant") &&
+        typeof msg.content === "string" &&
+        msg.content.trim().length > 0
+    )
+    .map((msg) => ({
+      role: msg.role,
+      content: msg.content.trim(),
+    }));
+};
+
+const requestCompletion = async ({
+  question,
+  context = "",
+  conversationHistory = [],
+  summary = "",
+  includeTitle = false,
+  hasRetrievedDocs = Boolean(context && context.trim()),
+}) => {
+  if (!question || !question.trim()) {
+    throw new Error("Question is required");
+  }
+
+  const groq = getGroqClient();
 
   const titleInstruction = includeTitle
     ? `
@@ -25,47 +57,135 @@ TITLE: <concise 3-7 word conversation title summarizing the user's question>
 Then leave one blank line and write your answer.`
     : "";
 
-  const completion = await groq.chat.completions.create({
-    model: "openai/gpt-oss-120b",
-    messages: [
-      {
-        role: "system",
-        content: `You are DevPilot AI, a document-based assistant.
-Answer the user's question using only the supplied context.
-If the context does not contain the answer, clearly say that
-the uploaded documents do not provide enough information.
-Do not invent facts.${titleInstruction}`,
-      },
-      {
-        role: "user",
-        content: `Context:
-${context}
+  const systemPrompt = `You are DevPilot AI, a document-based project assistant.
+Follow these rules strictly:
+1. Use uploaded documents supplied in the retrieved document context as the factual source for document-related answers.
+2. Use the rolling conversation summary and recent conversation history to resolve references, pronouns, and follow-up questions.
+3. Never invent facts about uploaded documents.
+4. If the retrieved documents do not contain the requested document information, clearly state that the uploaded documents do not provide enough information.
+5. If the question is conversational or refers to prior discussion, answer using the available conversation context appropriately.
+6. Do not confuse previous assistant statements with verified document evidence.
+7. Never claim a document supports information that was not retrieved in the current document context.${titleInstruction}`;
 
-Question:
-${question}`,
-      },
-    ],
-    temperature: 0.2,
-    max_completion_tokens: 1024,
+  const messages = [
+    {
+      role: "system",
+      content: systemPrompt,
+    },
+  ];
+
+  if (typeof summary === "string" && summary.trim()) {
+    messages.push({
+      role: "system",
+      content: `Rolling summary of earlier conversation (for conversational continuity; not verified document evidence):\n${summary.trim()}`,
+    });
+  }
+
+  const historyMessages = normalizeConversationHistory(conversationHistory);
+  messages.push(...historyMessages);
+
+  const documentBlock =
+    hasRetrievedDocs && context && context.trim()
+      ? context.trim()
+      : "[No relevant document chunks were retrieved from the workspace for this query.]";
+
+  messages.push({
+    role: "user",
+    content: `Retrieved document context:
+${documentBlock}
+
+Current question:
+${question.trim()}`,
   });
 
-  return completion.choices[0]?.message?.content || "";
+  const completion = await groq.chat.completions.create({
+    model: ragContextConfig.modelName,
+    messages,
+    temperature: 0.2,
+    max_completion_tokens: ragContextConfig.maxCompletionTokens,
+  });
+
+  const content = completion.choices?.[0]?.message?.content;
+
+  if (typeof content !== "string" || !content.trim()) {
+    throw new Error("Groq returned an empty response");
+  }
+
+  return content;
 };
 
-export const generateAnswerWithTitle = async ({ question, context }) => {
+export const generateAnswerWithTitle = async (params) => {
   const rawContent = await requestCompletion({
-    question,
-    context,
+    ...params,
     includeTitle: true,
   });
 
   return extractTitleAndAnswer(rawContent);
 };
 
-const generateAnswer = async ({ question, context }) => {
+export const summarizeConversation = async ({
+  existingSummary = "",
+  messagesToSummarize = [],
+}) => {
+  const normalizedMessages = normalizeConversationHistory(messagesToSummarize);
+
+  if (!normalizedMessages.length) {
+    throw new Error("No messages provided to summarize");
+  }
+
+  const groq = getGroqClient();
+
+  const transcript = normalizedMessages
+    .map((msg) => `${msg.role === "user" ? "User" : "Assistant"}: ${msg.content}`)
+    .join("\n\n");
+
+  const boundedTranscript = truncateToTokenBudget(
+    transcript,
+    ragContextConfig.summaryInputTokenBudget
+  );
+
+  const existingBlock =
+    typeof existingSummary === "string" && existingSummary.trim()
+      ? `Existing conversation summary:\n${truncateToTokenBudget(
+          existingSummary.trim(),
+          ragContextConfig.summaryTokenBudget
+        )}\n\n`
+      : "";
+
+  const completion = await groq.chat.completions.create({
+    model: ragContextConfig.modelName,
+    messages: [
+      {
+        role: "system",
+        content: `You maintain a concise rolling summary of a technical conversation.
+Merge the existing summary (if any) with the newly archived messages into one updated summary.
+Preserve:
+- Key facts, definitions, and technical decisions
+- Exact names of technologies, files, APIs, and entities
+- User requirements, preferences, and unresolved questions
+Be concise and factual. Do not invent information or add commentary.`,
+      },
+      {
+        role: "user",
+        content: `${existingBlock}Additional older messages to fold into the summary:\n${boundedTranscript}`,
+      },
+    ],
+    temperature: 0.1,
+    max_completion_tokens: ragContextConfig.summaryMaxTokens,
+  });
+
+  const summary = completion.choices?.[0]?.message?.content?.trim();
+
+  if (!summary) {
+    throw new Error("Groq returned an empty conversation summary");
+  }
+
+  return truncateToTokenBudget(summary, ragContextConfig.summaryTokenBudget);
+};
+
+const generateAnswer = async (params) => {
   return requestCompletion({
-    question,
-    context,
+    ...params,
     includeTitle: false,
   });
 };
