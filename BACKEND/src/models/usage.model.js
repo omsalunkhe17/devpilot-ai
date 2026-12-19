@@ -79,6 +79,11 @@ const usageSchema = new mongoose.Schema(
             type: Number,
             default: 0,
             min: 0
+        },
+
+        idempotencyKey: {
+            type: String,
+            trim: true
         }
     },
     {
@@ -89,6 +94,13 @@ const usageSchema = new mongoose.Schema(
 usageSchema.index({ user: 1, createdAt: -1 });
 usageSchema.index({ workspace: 1, createdAt: -1 });
 usageSchema.index({ user: 1, requestType: 1, createdAt: -1 });
+usageSchema.index(
+    { idempotencyKey: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { idempotencyKey: { $type: "string" } }
+    }
+);
 
 const usageModel = mongoose.model("Usage", usageSchema);
 

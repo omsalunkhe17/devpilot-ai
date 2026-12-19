@@ -1,9 +1,9 @@
-import documentQueue from "./document.queue.js";
+import { getDocumentQueue } from "./document.queue.js";
 
 const removeDocumentJob = async (documentId) => {
     const jobId = `index-${String(documentId)}`;
 
-    const job = await documentQueue.getJob(jobId);
+    const job = await getDocumentQueue().getJob(jobId);
 
     if (!job) {
         return { removed: false, state: "not-found" };

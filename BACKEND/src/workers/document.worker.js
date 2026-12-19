@@ -1,61 +1,18 @@
-
 import "dotenv/config";
 import { Worker } from "bullmq";
 
 import documentModel from "../models/document.model.js";
-import generateDocumentEmbeddings from "../services/documentEmbedding.service.js";
-import storeDocumentChunks from "../services/vectorStore.service.js";
 import { sanitizeProcessingError } from "../utils/pdfExtractor.js";
+import { processDocumentIndexingJob } from "../services/documentIndexingJob.service.js";
 
 const worker = new Worker(
     "document-indexing",
     async (job) => {
-        const { documentId } = job.data;
-
-        const document = await documentModel.findById(documentId);
-
-        if (!document) {
-            throw new Error("Document not found");
-        }
-
         try {
-            if (!document.extractedText?.trim()) {
-                throw new Error("Document has no extracted text");
-            }
-
-            document.embeddingStatus = "processing";
-            document.processingStage = "processing";
-            document.processingError = "";
-            await document.save();
-
-            const chunks = await generateDocumentEmbeddings({
-                extractedText: document.extractedText,
-                pages: document.pages
-            });
-
-            document.processingStage = "indexing";
-            await document.save();
-
-            const result = await storeDocumentChunks({
-                documentId: document._id,
-                workspaceId: document.workspace,
-                documentName: document.name,
-                chunks
-            });
-
-            document.embeddingStatus = "completed";
-            document.processingStage = "completed";
-            document.processingError = "";
-            await document.save();
-
-            return {
-                documentId: String(document._id),
-                totalChunks: chunks.length,
-                storedCount: result.storedCount
-            };
+            return await processDocumentIndexingJob(job.data);
         } catch (error) {
             console.error(
-                `Indexing attempt ${job.attemptsMade + 1} failed for document ${documentId}:`,
+                `Indexing attempt ${job.attemptsMade + 1} failed for document ${job.data?.documentId}:`,
                 error.message
             );
 

@@ -1,5 +1,6 @@
 import Chat from "../models/chat.model.js";
 import Message from "../models/message.model.js";
+import Workspace from "../models/workspace.model.js";
 import ragContextConfig from "../config/ragContext.config.js";
 import { summarizeConversationWithUsage } from "./groq.service.js";
 import { recordUsage } from "./usage.service.js";
@@ -13,6 +14,17 @@ export const processChatSummaryJob = async (chatId) => {
         return {
             skipped: true,
             reason: "Chat not found"
+        };
+    }
+
+    const workspace = await Workspace.findById(chat.workspace)
+        .select("_id isDeleting")
+        .lean();
+
+    if (!workspace || workspace.isDeleting) {
+        return {
+            skipped: true,
+            reason: "Workspace deleted or deletion in progress"
         };
     }
 

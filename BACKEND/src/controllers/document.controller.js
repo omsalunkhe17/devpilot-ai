@@ -12,9 +12,11 @@ import {
 
 import deleteDocumentVectors from "../services/deleteDocumentVectors.service.js";
 import removeDocumentJob from "../queues/removeDocumentJob.js";
-import documentQueue, {
-    enqueueDocumentIndexing
+import {
+    enqueueDocumentIndexing,
+    getDocumentQueue
 } from "../queues/document.queue.js";
+import { enqueuePendingVectorCleanup } from "../services/vectorCleanupReconciliation.service.js";
 
 const toPublicDocument = (document) => ({
     _id: document._id,
@@ -30,11 +32,45 @@ const toPublicDocument = (document) => ({
     createdAt: document.createdAt
 });
 
-const processSingleUploadedFile = async ({ file, workspace, userId }) => {
+const assertWorkspaceActive = async (workspaceId, userId) => {
+    const workspace = await workspaceModel
+        .findOne({ _id: workspaceId, owner: userId })
+        .select("_id isDeleting");
+
+    if (!workspace) {
+        return {
+            ok: false,
+            statusCode: 404,
+            message: "Workspace not found"
+        };
+    }
+
+    if (workspace.isDeleting) {
+        return {
+            ok: false,
+            statusCode: 409,
+            message: "Workspace is currently being deleted"
+        };
+    }
+
+    return { ok: true, workspace };
+};
+
+const processSingleUploadedFile = async ({
+    file,
+    workspace,
+    userId,
+    deps = {}
+}) => {
+    const extractPdfFn = deps.extractPdfContent || extractPdfContent;
+    const enqueueFn = deps.enqueueDocumentIndexing || enqueueDocumentIndexing;
+    const removeJobFn = deps.removeDocumentJob || removeDocumentJob;
+    const enqueueCleanupFn =
+        deps.enqueuePendingVectorCleanup || enqueuePendingVectorCleanup;
     let parsedPdf;
 
     try {
-        parsedPdf = await extractPdfContent(file.buffer);
+        parsedPdf = await extractPdfFn(file.buffer);
     } catch (pdfError) {
         return {
             ok: false,
@@ -53,6 +89,17 @@ const processSingleUploadedFile = async ({ file, workspace, userId }) => {
         };
     }
 
+    // Re-check workspace ownership and isDeleting immediately before creating Document
+    const preCreateCheck = await assertWorkspaceActive(workspace._id, userId);
+    if (!preCreateCheck.ok) {
+        return {
+            ok: false,
+            statusCode: preCreateCheck.statusCode,
+            fileName: file.originalname,
+            message: preCreateCheck.message
+        };
+    }
+
     const document = await documentModel.create({
         name: file.originalname,
         workspace: workspace._id,
@@ -68,14 +115,59 @@ const processSingleUploadedFile = async ({ file, workspace, userId }) => {
         extractedText: parsedPdf.extractedText
     });
 
+    // Re-check immediately before enqueueing BullMQ indexing job
+    const preEnqueueCheck = await assertWorkspaceActive(workspace._id, userId);
+    if (!preEnqueueCheck.ok) {
+        try {
+            await documentModel.deleteOne({ _id: document._id, owner: userId });
+        } catch (deleteErr) {
+            console.error("Failed to delete aborted upload document:", {
+                documentId: String(document._id),
+                workspaceId: String(workspace._id),
+                stage: "pre_enqueue_delete",
+                error: deleteErr.message
+            });
+            await enqueueCleanupFn({
+                documentId: document._id,
+                workspaceId: workspace._id,
+                reason: "upload_abort_doc_delete_failed"
+            }).catch((enqErr) => {
+                console.error(
+                    "Failed to persist cleanup record for aborted upload:",
+                    enqErr.message
+                );
+            });
+        }
+        return {
+            ok: false,
+            statusCode: preEnqueueCheck.statusCode,
+            fileName: file.originalname,
+            message: preEnqueueCheck.message
+        };
+    }
+
     try {
-        await enqueueDocumentIndexing(document._id);
+        await enqueueFn(document._id, workspace._id);
     } catch (queueError) {
-        document.embeddingStatus = "failed";
-        document.processingStage = "failed";
-        document.processingError =
-            "Document uploaded, but background indexing could not be scheduled. Please retry.";
-        await document.save();
+        await documentModel
+            .findOneAndUpdate(
+                { _id: document._id, owner: userId },
+                {
+                    $set: {
+                        embeddingStatus: "failed",
+                        processingStage: "failed",
+                        processingError:
+                            "Document uploaded, but background indexing could not be scheduled. Please retry."
+                    }
+                }
+            )
+            .catch((revertErr) => {
+                console.error("Failed to mark upload document failed:", {
+                    documentId: String(document._id),
+                    workspaceId: String(workspace._id),
+                    error: revertErr.message
+                });
+            });
 
         console.error("Queue insertion error:", queueError);
 
@@ -88,12 +180,68 @@ const processSingleUploadedFile = async ({ file, workspace, userId }) => {
         };
     }
 
+    // Final check after enqueue: if deletion began concurrently, clean up job & doc
+    // and persist durable cleanup intent whenever job removal or doc deletion fails.
+    const postEnqueueCheck = await assertWorkspaceActive(workspace._id, userId);
+    if (!postEnqueueCheck.ok) {
+        let needsDurableCleanup = false;
+
+        try {
+            const removal = await removeJobFn(document._id);
+            if (removal?.state === "active") {
+                needsDurableCleanup = true;
+            }
+        } catch (removeErr) {
+            needsDurableCleanup = true;
+            console.error("Failed to remove aborted upload job:", {
+                documentId: String(document._id),
+                workspaceId: String(workspace._id),
+                stage: "post_enqueue_job_remove",
+                error: removeErr.message
+            });
+        }
+
+        try {
+            await documentModel.deleteOne({ _id: document._id, owner: userId });
+        } catch (deleteErr) {
+            needsDurableCleanup = true;
+            console.error("Failed to delete aborted upload document:", {
+                documentId: String(document._id),
+                workspaceId: String(workspace._id),
+                stage: "post_enqueue_doc_delete",
+                error: deleteErr.message
+            });
+        }
+
+        if (needsDurableCleanup) {
+            await enqueueCleanupFn({
+                documentId: document._id,
+                workspaceId: workspace._id,
+                reason: "upload_abort_post_enqueue_cleanup"
+            }).catch((enqErr) => {
+                console.error(
+                    "Failed to persist durable cleanup for aborted upload:",
+                    enqErr.message
+                );
+            });
+        }
+
+        return {
+            ok: false,
+            statusCode: postEnqueueCheck.statusCode,
+            fileName: file.originalname,
+            message: postEnqueueCheck.message
+        };
+    }
+
     return {
         ok: true,
         statusCode: 201,
         document: toPublicDocument(document)
     };
 };
+
+export { processSingleUploadedFile };
 
 // 1. Upload document and enqueue indexing
 export const uploadDocument = async (req, res) => {
@@ -114,6 +262,12 @@ export const uploadDocument = async (req, res) => {
         if (!workspace) {
             return res.status(404).json({
                 message: "Workspace not found"
+            });
+        }
+
+        if (workspace.isDeleting) {
+            return res.status(409).json({
+                message: "Workspace is currently being deleted"
             });
         }
 
@@ -178,10 +332,38 @@ export const uploadDocumentsBulk = async (req, res) => {
             });
         }
 
+        if (workspace.isDeleting) {
+            return res.status(409).json({
+                message: "Workspace is currently being deleted"
+            });
+        }
+
         const uploaded = [];
         const failed = [];
+        let abortedByDeletion = false;
 
-        for (const file of files) {
+        for (let i = 0; i < files.length; i += 1) {
+            const file = files[i];
+
+            // Check workspace is still active BEFORE running PDF extraction on this file
+            const activeCheck = await assertWorkspaceActive(
+                workspace._id,
+                req.user.userId
+            );
+            if (!activeCheck.ok) {
+                abortedByDeletion = activeCheck.statusCode === 409;
+                for (let j = i; j < files.length; j += 1) {
+                    failed.push({
+                        fileName: files[j].originalname,
+                        message:
+                            j === i
+                                ? activeCheck.message
+                                : "Skipped because workspace deletion is in progress"
+                    });
+                }
+                break;
+            }
+
             const outcome = await processSingleUploadedFile({
                 file,
                 workspace,
@@ -196,18 +378,38 @@ export const uploadDocumentsBulk = async (req, res) => {
                     message: outcome.message,
                     document: outcome.document
                 });
+
+                // Stop immediately if workspace deletion began; do not parse remaining files
+                if (outcome.statusCode === 409) {
+                    abortedByDeletion = true;
+                    for (let j = i + 1; j < files.length; j += 1) {
+                        failed.push({
+                            fileName: files[j].originalname,
+                            message:
+                                "Skipped because workspace deletion is in progress"
+                        });
+                    }
+                    break;
+                }
             }
         }
 
-        const statusCode = uploaded.length > 0 ? 201 : 400;
+        const statusCode = abortedByDeletion
+            ? 409
+            : uploaded.length > 0
+              ? 201
+              : 400;
 
         return res.status(statusCode).json({
-            message:
-                uploaded.length > 0 && failed.length === 0
-                    ? `${uploaded.length} document${uploaded.length === 1 ? "" : "s"} uploaded and queued`
-                    : uploaded.length > 0
-                      ? `${uploaded.length} uploaded, ${failed.length} failed`
-                      : "All selected documents failed validation",
+            message: abortedByDeletion
+                ? uploaded.length > 0
+                    ? `Workspace deletion started. ${uploaded.length} uploaded before deletion, ${failed.length} failed or skipped.`
+                    : "Workspace deletion started. Remaining uploads were skipped."
+                : uploaded.length > 0 && failed.length === 0
+                  ? `${uploaded.length} document${uploaded.length === 1 ? "" : "s"} uploaded and queued`
+                  : uploaded.length > 0
+                    ? `${uploaded.length} uploaded, ${failed.length} failed`
+                    : "All selected documents failed validation",
             uploaded,
             failed
         });
@@ -287,6 +489,22 @@ export const testDocumentChunking = async (req, res) => {
             });
         }
 
+        const embedWorkspace = await workspaceModel
+            .findOne({ _id: document.workspace, owner: req.user.userId })
+            .select("_id isDeleting");
+
+        if (!embedWorkspace) {
+            return res.status(404).json({
+                message: "Workspace not found"
+            });
+        }
+
+        if (embedWorkspace.isDeleting) {
+            return res.status(409).json({
+                message: "Workspace is currently being deleted"
+            });
+        }
+
         if (!document.extractedText?.trim()) {
             return res.status(400).json({
                 message: "No extracted text available"
@@ -335,6 +553,22 @@ export const embedDocument = async (req, res) => {
         if (!document) {
             return res.status(404).json({
                 message: "Document not found"
+            });
+        }
+
+        const embedWorkspace = await workspaceModel
+            .findOne({ _id: document.workspace, owner: req.user.userId })
+            .select("_id isDeleting");
+
+        if (!embedWorkspace) {
+            return res.status(404).json({
+                message: "Workspace not found"
+            });
+        }
+
+        if (embedWorkspace.isDeleting) {
+            return res.status(409).json({
+                message: "Workspace is currently being deleted"
             });
         }
 
@@ -407,6 +641,25 @@ export const retryDocumentIndexing = async (req, res) => {
             });
         }
 
+        const retryWorkspace = await workspaceModel
+            .findOne({
+                _id: existingDocument.workspace,
+                owner: req.user.userId
+            })
+            .select("_id isDeleting");
+
+        if (!retryWorkspace) {
+            return res.status(404).json({
+                message: "Workspace not found"
+            });
+        }
+
+        if (retryWorkspace.isDeleting) {
+            return res.status(409).json({
+                message: "Workspace is currently being deleted"
+            });
+        }
+
         if (existingDocument.embeddingStatus !== "failed") {
             return res.status(409).json({
                 message: "Only failed documents can be retried",
@@ -446,8 +699,47 @@ export const retryDocumentIndexing = async (req, res) => {
             });
         }
 
+        // Re-check immediately before enqueueing retry job
+        const preEnqueueRetry = await assertWorkspaceActive(
+            existingDocument.workspace,
+            req.user.userId
+        );
+        if (!preEnqueueRetry.ok) {
+            await documentModel
+                .findOneAndUpdate(
+                    {
+                        _id: document._id,
+                        owner: req.user.userId,
+                        embeddingStatus: "pending"
+                    },
+                    {
+                        $set: {
+                            embeddingStatus: "failed",
+                            processingStage: "failed",
+                            processingError:
+                                "Workspace deletion started before retry could be queued."
+                        }
+                    }
+                )
+                .catch((revertErr) => {
+                    console.error("Failed to revert retry document status:", {
+                        documentId: String(document._id),
+                        workspaceId: String(existingDocument.workspace),
+                        stage: "pre_enqueue_retry_revert",
+                        error: revertErr.message
+                    });
+                });
+
+            return res.status(preEnqueueRetry.statusCode).json({
+                message: preEnqueueRetry.message
+            });
+        }
+
         try {
-            await enqueueDocumentIndexing(document._id);
+            await enqueueDocumentIndexing(
+                document._id,
+                existingDocument.workspace
+            );
         } catch (queueError) {
             try {
                 await documentModel.findOneAndUpdate(
@@ -477,6 +769,73 @@ export const retryDocumentIndexing = async (req, res) => {
                 message: "Failed to schedule document indexing retry",
                 documentId: String(document._id),
                 embeddingStatus: "failed"
+            });
+        }
+
+        // Post-enqueue check: if deletion began concurrently, remove job & revert state
+        // and persist durable vector cleanup if job removal fails.
+        const postEnqueueRetry = await assertWorkspaceActive(
+            existingDocument.workspace,
+            req.user.userId
+        );
+        if (!postEnqueueRetry.ok) {
+            let needsDurableCleanup = false;
+
+            try {
+                const removal = await removeDocumentJob(document._id);
+                if (removal?.state === "active") {
+                    needsDurableCleanup = true;
+                }
+            } catch (removeErr) {
+                needsDurableCleanup = true;
+                console.error("Failed to remove aborted retry job:", {
+                    documentId: String(document._id),
+                    workspaceId: String(existingDocument.workspace),
+                    stage: "post_enqueue_retry_job_remove",
+                    error: removeErr.message
+                });
+            }
+
+            await documentModel
+                .findOneAndUpdate(
+                    {
+                        _id: document._id,
+                        owner: req.user.userId,
+                        embeddingStatus: "pending"
+                    },
+                    {
+                        $set: {
+                            embeddingStatus: "failed",
+                            processingStage: "failed",
+                            processingError:
+                                "Workspace deletion started while retry was being queued."
+                        }
+                    }
+                )
+                .catch((revertErr) => {
+                    console.error("Failed to revert aborted retry document:", {
+                        documentId: String(document._id),
+                        workspaceId: String(existingDocument.workspace),
+                        stage: "post_enqueue_retry_revert",
+                        error: revertErr.message
+                    });
+                });
+
+            if (needsDurableCleanup) {
+                await enqueuePendingVectorCleanup({
+                    documentId: document._id,
+                    workspaceId: existingDocument.workspace,
+                    reason: "retry_abort_post_enqueue_cleanup"
+                }).catch((enqErr) => {
+                    console.error(
+                        "Failed to persist durable cleanup for aborted retry:",
+                        enqErr.message
+                    );
+                });
+            }
+
+            return res.status(postEnqueueRetry.statusCode).json({
+                message: postEnqueueRetry.message
             });
         }
 
@@ -516,8 +875,18 @@ export const deleteDocument = async (req, res) => {
             });
         }
 
+        const docWorkspace = await workspaceModel
+            .findOne({ _id: document.workspace, owner: req.user.userId })
+            .select("_id isDeleting");
+
+        if (docWorkspace?.isDeleting) {
+            return res.status(409).json({
+                message: "Workspace deletion is already in progress"
+            });
+        }
+
         const jobId = `index-${String(documentId)}`;
-        const job = await documentQueue.getJob(jobId);
+        const job = await getDocumentQueue().getJob(jobId);
 
         if (job) {
             const state = await job.getState();

@@ -4,6 +4,7 @@ import redisClient, { connectRedis } from "../config/redis.js";
 
 let documentWorker;
 let chatSummaryWorker;
+let reconciliationLoop;
 
 const startWorker = async () => {
     try {
@@ -19,15 +20,20 @@ const startWorker = async () => {
         console.log("Worker Redis connected");
 
         // Start consuming jobs only after database connections are ready
-        const [docWorkerModule, summaryWorkerModule] = await Promise.all([
-            import("./document.worker.js"),
-            import("./chatSummary.worker.js")
-        ]);
+        const [docWorkerModule, summaryWorkerModule, reconcileModule] =
+            await Promise.all([
+                import("./document.worker.js"),
+                import("./chatSummary.worker.js"),
+                import("../services/vectorCleanupReconciliation.service.js")
+            ]);
 
         documentWorker = docWorkerModule.default;
         chatSummaryWorker = summaryWorkerModule.default;
+        reconciliationLoop = reconcileModule.startReconciliationLoop();
 
-        console.log("Document indexing and chat summarization workers are ready");
+        console.log(
+            "Document indexing, chat summarization, and reconciliation workers are ready"
+        );
     } catch (error) {
         console.error("Worker startup failed:", error.message);
         process.exit(1);
@@ -36,6 +42,10 @@ const startWorker = async () => {
 
 const shutdown = async (signal) => {
     console.log(`${signal} received. Shutting down worker...`);
+
+    if (reconciliationLoop) {
+        await reconciliationLoop.stop();
+    }
 
     if (documentWorker) {
         await documentWorker.close();

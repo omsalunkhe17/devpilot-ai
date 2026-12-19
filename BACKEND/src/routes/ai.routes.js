@@ -1,4 +1,3 @@
-
 import express from "express";
 import {
     askAI,
@@ -13,11 +12,31 @@ import {
     exportChat
 } from "../controllers/chat.controller.js";
 import { authUser } from "../middleware/auth.middleware.js";
+import {
+    createRateLimiter,
+    getUserRateLimitKey
+} from "../middleware/rateLimit.middleware.js";
 
 const router = express.Router();
 
-router.post("/ask", authUser, askAI);
-router.post("/ask/stream", authUser, streamAskAI);
+const aiAskLimiter = createRateLimiter({
+    keyPrefix: "ai-ask",
+    windowSeconds: 60,
+    maxRequests: 30,
+    keyGenerator: getUserRateLimitKey,
+    message: "Too many AI requests. Please wait a moment before trying again."
+});
+
+const aiStreamLimiter = createRateLimiter({
+    keyPrefix: "ai-ask-stream",
+    windowSeconds: 60,
+    maxRequests: 30,
+    keyGenerator: getUserRateLimitKey,
+    message: "Too many AI streaming requests. Please wait a moment before trying again."
+});
+
+router.post("/ask", authUser, aiAskLimiter, askAI);
+router.post("/ask/stream", authUser, aiStreamLimiter, streamAskAI);
 
 router.get(
     "/workspaces/:workspaceId/suggestions",

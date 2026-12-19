@@ -73,7 +73,8 @@ export const recordUsage = async ({
     isEstimated = false,
     requestType = "chat",
     durationMs = 0,
-    status = "success"
+    status = "success",
+    idempotencyKey = undefined
 }) => {
     try {
         if (!userId || !workspaceId) {
@@ -91,7 +92,7 @@ export const recordUsage = async ({
                 ? Math.round(totalTokens)
                 : safePrompt + safeCompletion;
 
-        return await Usage.create({
+        const payload = {
             user: userId,
             workspace: workspaceId,
             chat: chatId,
@@ -107,8 +108,21 @@ export const recordUsage = async ({
             estimatedCostUsd: calculateEstimatedCostUsd({
                 promptTokens: safePrompt,
                 completionTokens: safeCompletion
-            })
-        });
+            }),
+            ...(idempotencyKey ? { idempotencyKey: String(idempotencyKey) } : {})
+        };
+
+        try {
+            return await Usage.create(payload);
+        } catch (createErr) {
+            // Idempotent retry: if duplicate key, return the already-committed record
+            if (createErr?.code === 11000 && idempotencyKey) {
+                return await Usage.findOne({
+                    idempotencyKey: String(idempotencyKey)
+                });
+            }
+            throw createErr;
+        }
     } catch (error) {
         console.error("Failed to record usage metrics:", error.message);
         return null;

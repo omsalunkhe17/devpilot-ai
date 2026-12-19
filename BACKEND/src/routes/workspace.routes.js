@@ -1,10 +1,11 @@
-
 import express from "express";
 
 import {
     createWorkspace,
     getWorkspaces,
-    getWorkspaceById
+    getWorkspaceById,
+    updateWorkspace,
+    deleteWorkspace
 } from "../controllers/workspace.controller.js";
 
 import { authUser } from "../middleware/auth.middleware.js";
@@ -19,5 +20,11 @@ router.get("/", authUser, getWorkspaces);
 
 // Get one specific workspace
 router.get("/:workspaceId", authUser, getWorkspaceById);
+
+// Rename / update a workspace
+router.patch("/:workspaceId", authUser, updateWorkspace);
+
+// Delete a workspace and all associated documents, vectors, chats, and messages
+router.delete("/:workspaceId", authUser, deleteWorkspace);
 
 export default router;

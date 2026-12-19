@@ -63,6 +63,7 @@ const { default: usageRouter } = await importBackend(
 );
 
 const redisKv = new Map();
+const redisHashes = new Map();
 Object.defineProperty(redisClient, "isReady", {
     get: () => true,
     configurable: true
@@ -75,7 +76,42 @@ redisClient.set = async (k, v, opts = {}) => {
 };
 redisClient.del = async (k) => {
     redisKv.delete(k);
+    redisHashes.delete(k);
     return 1;
+};
+redisClient.hGetAll = async (k) => {
+    const m = redisHashes.get(k);
+    return m ? Object.fromEntries(m.entries()) : {};
+};
+redisClient.hDel = async (k, fields) => {
+    const m = redisHashes.get(k);
+    if (!m) return 0;
+    const list = Array.isArray(fields) ? fields : [fields];
+    let removed = 0;
+    for (const f of list) {
+        if (m.delete(String(f))) removed += 1;
+    }
+    if (m.size === 0) redisHashes.delete(k);
+    return removed;
+};
+redisClient.eval = async (script, { keys, arguments: args }) => {
+    const key = keys[0];
+    if (script.includes('redis.call("hset"')) {
+        if (!redisHashes.has(key)) redisHashes.set(key, new Map());
+        redisHashes.get(key).set(String(args[0]), String(args[1]));
+        return 1;
+    }
+    if (script.includes('redis.call("del"')) {
+        if (redisKv.get(key) === args[0]) {
+            redisKv.delete(key);
+            return 1;
+        }
+        return 0;
+    }
+    if (script.includes('redis.call("expire"')) {
+        return redisKv.get(key) === args[0] ? 1 : 0;
+    }
+    return 0;
 };
 
 const users = [];

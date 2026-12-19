@@ -1,150 +1,203 @@
-
 import { useState } from "react";
 import { useDispatch } from "react-redux";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { setUser } from "./authSlice.js";
 import api from "../../services/api.js";
+import GoogleAuthButton from "../../components/GoogleAuthButton.jsx";
+import AuthLayout from "../../components/AuthLayout.jsx";
+import {
+  Alert,
+  Button,
+  PasswordInput,
+  inputBaseClasses,
+} from "../../components/UI.jsx";
 
 function Login() {
-    const dispatch = useDispatch();
-    const navigate = useNavigate();
-    const location = useLocation();
-    const successMessage = location.state?.successMessage || "";
+  const dispatch = useDispatch();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const successMessage = location.state?.successMessage || "";
 
-    const [email, setEmail] = useState("");
-    const [password, setPassword] = useState("");
-    const [error, setError] = useState("");
-    const [loading, setLoading] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
 
-    const handleLogin = async (e) => {
-        e.preventDefault();
+  const [needsVerification, setNeedsVerification] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resendMessage, setResendMessage] = useState("");
 
-        try {
-            setLoading(true);
-            setError("");
+  const handleLogin = async (e) => {
+    e.preventDefault();
 
-            await api.post("/auth/login", {
-                email,
-                password,
-            });
+    try {
+      setLoading(true);
+      setError("");
+      setNeedsVerification(false);
+      setResendMessage("");
 
-            const userResponse = await api.get("/auth/get-me");
+      await api.post("/auth/login", {
+        email: email.trim(),
+        password,
+      });
 
-            dispatch(setUser(userResponse.data.user));
-            navigate("/");
-        } catch (error) {
-            setError(
-                error.response?.data?.message ||
-                "Login failed. Please try again."
-            );
-        } finally {
-            setLoading(false);
-        }
-    };
+      const userResponse = await api.get("/auth/get-me");
 
-    return (
-        <div className="min-h-screen bg-zinc-950 text-white flex items-center justify-center px-4 py-10">
-            <div className="w-full max-w-md">
-                <div className="text-center mb-8">
-                    <h1 className="text-3xl font-bold tracking-tight">
-                        DevPilot <span className="text-violet-400">AI</span>
-                    </h1>
-                    <p className="text-zinc-400 mt-2">
-                        Your AI-powered developer workspace
-                    </p>
-                </div>
+      dispatch(setUser(userResponse.data.user));
+      navigate("/");
+    } catch (err) {
+      const responseData = err.response?.data;
 
-                <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-7 shadow-xl">
-                    <h2 className="text-2xl font-semibold">Welcome back</h2>
-                    <p className="text-sm text-zinc-400 mt-2 mb-6">
-                        Log in to continue to your workspaces.
-                    </p>
+      if (
+        err.response?.status === 403 &&
+        responseData?.requiresEmailVerification
+      ) {
+        setNeedsVerification(true);
+        setError("Please verify your email before logging in.");
+      } else {
+        setError(responseData?.message || "Login failed. Please try again.");
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
 
-                    <form onSubmit={handleLogin} className="space-y-4">
-                        <div>
-                            <label
-                                htmlFor="email"
-                                className="block text-sm text-zinc-300 mb-2"
-                            >
-                                Email
-                            </label>
-                            <input
-                                id="email"
-                                type="email"
-                                placeholder="you@example.com"
-                                value={email}
-                                onChange={(e) => setEmail(e.target.value)}
-                                className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-3 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 transition"
-                                required
-                            />
-                        </div>
+  const handleResendVerification = async () => {
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || resending) return;
 
-                        <div>
-                            <div className="flex items-center justify-between mb-2">
-                                <label
-                                    htmlFor="password"
-                                    className="block text-sm text-zinc-300"
-                                >
-                                    Password
-                                </label>
+    try {
+      setResending(true);
+      setResendMessage("");
 
-                                <Link
-                                    to="/forgot-password"
-                                    className="text-xs text-violet-400 hover:text-violet-300 font-medium"
-                                >
-                                    Forgot Password?
-                                </Link>
-                            </div>
-                            <input
-                                id="password"
-                                type="password"
-                                placeholder="Enter your password"
-                                value={password}
-                                onChange={(e) => setPassword(e.target.value)}
-                                className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-3 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 transition"
-                                required
-                            />
-                        </div>
+      const response = await api.post("/auth/resend-verification", {
+        email: trimmedEmail,
+      });
 
-                        {successMessage && !error && (
-                            <p className="text-sm text-green-400 bg-green-400/10 border border-green-400/20 rounded-lg p-3">
-                                {successMessage}
-                            </p>
-                        )}
+      setResendMessage(
+        response.data?.message ||
+          "If an unverified account exists, a verification link has been sent.",
+      );
+    } catch (err) {
+      setError(
+        err.response?.data?.message ||
+          "Failed to resend verification email. Please try again.",
+      );
+    } finally {
+      setResending(false);
+    }
+  };
 
-                        {error && (
-                            <p className="text-sm text-red-400 bg-red-400/10 border border-red-400/20 rounded-lg p-3">
-                                {error}
-                            </p>
-                        )}
+  return (
+    <AuthLayout
+      title="Welcome back"
+      subtitle="Log in to continue to your workspaces and documents."
+      footer={
+        <>
+          Don&apos;t have an account?{" "}
+          <Link
+            to="/register"
+            className="font-medium text-[#4F46E5] transition hover:text-[#4338CA] dark:text-[#818CF8] dark:hover:text-[#A5B4FC]"
+          >
+            Create account
+          </Link>
+        </>
+      }
+    >
+      <GoogleAuthButton disabled={loading} />
 
-                        <button
-                            type="submit"
-                            disabled={loading}
-                            className="w-full bg-violet-600 hover:bg-violet-500 disabled:opacity-60 disabled:cursor-not-allowed text-white font-medium rounded-xl py-3 transition"
-                        >
-                            {loading ? "Logging in..." : "Log in"}
-                        </button>
-                    </form>
+      <div className="my-6 flex items-center gap-3">
+        <div className="h-px flex-1 bg-line" />
+        <span className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+          or continue with email
+        </span>
+        <div className="h-px flex-1 bg-line" />
+      </div>
 
-                    <p className="text-center text-sm text-zinc-400 mt-6">
-                        Don't have an account?{" "}
-                        <Link
-                            to="/register"
-                            className="text-violet-400 hover:text-violet-300 font-medium"
-                        >
-                            Create account
-                        </Link>
-                    </p>
-                </div>
-
-                <p className="text-center text-xs text-zinc-600 mt-6">
-                    Built for developers, powered by AI.
-                </p>
-            </div>
+      <form onSubmit={handleLogin} className="space-y-4">
+        <div>
+          <label
+            htmlFor="email"
+            className="mb-1.5 block text-sm font-medium text-ink"
+          >
+            Email address
+          </label>
+          <input
+            id="email"
+            type="email"
+            autoComplete="email"
+            placeholder="you@example.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className={inputBaseClasses}
+            required
+          />
         </div>
-    );
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <label
+              htmlFor="password"
+              className="block text-sm font-medium text-ink"
+            >
+              Password
+            </label>
+
+            <Link
+              to="/forgot-password"
+              className="text-xs font-medium text-[#2563EB] transition hover:text-[#1D4ED8] dark:text-[#60A5FA] dark:hover:text-[#93C5FD]"
+            >
+              Forgot password?
+            </Link>
+          </div>
+          <PasswordInput
+            id="password"
+            autoComplete="current-password"
+            placeholder="Enter your password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
+        </div>
+
+        {successMessage && !error && (
+          <Alert variant="success">{successMessage}</Alert>
+        )}
+
+        {error && (
+          <div className="space-y-2">
+            <Alert variant="error">{error}</Alert>
+
+            {needsVerification && (
+              <button
+                type="button"
+                onClick={handleResendVerification}
+                disabled={resending || !email.trim()}
+                className="text-xs font-medium text-[#2563EB] transition hover:underline disabled:opacity-60 dark:text-[#60A5FA]"
+              >
+                {resending
+                  ? "Resending verification email..."
+                  : "Resend verification email"}
+              </button>
+            )}
+          </div>
+        )}
+
+        {resendMessage && <Alert variant="success">{resendMessage}</Alert>}
+
+        <Button
+          type="submit"
+          variant="primary"
+          size="lg"
+          loading={loading}
+          className="w-full"
+        >
+          {loading ? "Logging in..." : "Log in"}
+        </Button>
+      </form>
+    </AuthLayout>
+  );
 }
 
 export default Login;

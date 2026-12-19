@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import api from "../services/api.js";
+import { Alert, Badge, Button, Skeleton } from "./UI.jsx";
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconFileText,
+  IconX,
+} from "./Icons.jsx";
 
 const formatBytes = (bytes = 0) => {
   if (!bytes || bytes <= 0) return "";
@@ -35,7 +42,7 @@ function HighlightedText({ text, snippet }) {
     return (
       <>
         {before}
-        <mark className="rounded bg-violet-500/30 px-1 text-white">
+        <mark className="rounded bg-[var(--teal-soft)] px-1 py-0.5 text-ink ring-1 ring-[var(--teal-border)]">
           {matched}
         </mark>
         {after}
@@ -44,7 +51,7 @@ function HighlightedText({ text, snippet }) {
   }, [text, snippet]);
 
   return (
-    <p className="whitespace-pre-wrap text-sm leading-6 text-zinc-200">
+    <p className="whitespace-pre-wrap text-[14px] leading-[1.75] text-ink">
       {rendered}
     </p>
   );
@@ -110,6 +117,9 @@ function DocumentPreviewDrawer({ previewTarget, onClose }) {
   useEffect(() => {
     if (!previewTarget) return;
 
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
     const handleKeyDown = (event) => {
       if (event.key === "Escape") {
         onClose();
@@ -117,7 +127,10 @@ function DocumentPreviewDrawer({ previewTarget, onClose }) {
     };
 
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, [previewTarget, onClose]);
 
   if (!previewTarget) {
@@ -133,66 +146,71 @@ function DocumentPreviewDrawer({ previewTarget, onClose }) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-[2px] animate-dp-fade"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Document preview"
     >
       <div
-        className="flex h-full w-full flex-col border-l border-zinc-800 bg-zinc-950 text-white shadow-2xl md:max-w-xl"
+        className="flex h-full w-full flex-col border-l border-line bg-elevated text-ink shadow-dp-lg animate-dp-drawer-right md:max-w-xl"
         onClick={(event) => event.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-zinc-800 px-5 py-4">
-          <div className="min-w-0">
-            <p className="text-xs font-medium uppercase tracking-wider text-violet-400">
-              Document Preview
-            </p>
-            <h3 className="mt-1 truncate text-base font-semibold text-white">
-              {docData?.name || previewTarget.documentName || "Document"}
-            </h3>
-            {docData && (
-              <p className="mt-1 text-xs text-zinc-400">
-                {docData.totalPages > 0 && `${docData.totalPages} pages`}
-                {docData.totalPages > 0 && docData.fileSize > 0 && " · "}
-                {docData.fileSize > 0 && formatBytes(docData.fileSize)}
+        <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-subtle text-ink-secondary">
+              <IconFileText className="h-4 w-4" />
+            </div>
+
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                Document Preview
               </p>
-            )}
+              <h3 className="mt-0.5 truncate text-base font-semibold text-ink">
+                {docData?.name || previewTarget.documentName || "Document"}
+              </h3>
+              {docData && (
+                <p className="mt-0.5 text-xs text-ink-secondary">
+                  {docData.totalPages > 0 && `${docData.totalPages} pages`}
+                  {docData.totalPages > 0 && docData.fileSize > 0 && " · "}
+                  {docData.fileSize > 0 && formatBytes(docData.fileSize)}
+                </p>
+              )}
+            </div>
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+            aria-label="Close document preview"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-ink-secondary transition hover:bg-subtle hover:text-ink"
           >
-            Close
+            <IconX className="h-4 w-4" />
           </button>
         </div>
 
         {/* Citation summary */}
         {(previewTarget.sourceNumber || previewTarget.snippet) && (
-          <div className="border-b border-zinc-800 bg-zinc-900/70 px-5 py-3">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="border-b border-line bg-subtle/50 px-5 py-3.5">
+            <div className="flex flex-wrap items-center gap-2">
               {previewTarget.sourceNumber && (
-                <span className="rounded-full bg-violet-500/15 px-2.5 py-0.5 font-semibold text-violet-300">
+                <Badge variant="teal">
                   Source {previewTarget.sourceNumber}
-                </span>
+                </Badge>
               )}
               {Number.isInteger(previewTarget.pageNumber) && (
-                <span className="rounded-full bg-zinc-800 px-2.5 py-0.5 text-zinc-300">
-                  Page {previewTarget.pageNumber}
-                </span>
+                <Badge variant="neutral">Page {previewTarget.pageNumber}</Badge>
               )}
               {typeof previewTarget.score === "number" && (
-                <span className="text-zinc-400">
-                  Relevance {Math.round(previewTarget.score * 100)}%
+                <span className="text-xs font-medium text-ink-secondary">
+                  {Math.round(previewTarget.score * 100)}% relevance
                 </span>
               )}
             </div>
 
             {previewTarget.snippet && (
-              <p className="mt-2 line-clamp-3 text-xs leading-5 text-zinc-300">
+              <p className="mt-2.5 line-clamp-3 rounded-lg border border-line bg-surface px-3 py-2 text-xs leading-5 text-ink-secondary">
                 “{previewTarget.snippet}”
               </p>
             )}
@@ -201,40 +219,42 @@ function DocumentPreviewDrawer({ previewTarget, onClose }) {
 
         {/* Page navigation bar */}
         {!loading && !error && docData && (
-          <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-2.5 text-xs text-zinc-400">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-2.5 text-xs text-ink-secondary">
             {hasPages ? (
               <>
                 <span>
                   Page{" "}
-                  <strong className="text-zinc-200">
+                  <strong className="font-semibold text-ink">
                     {activePage?.pageNumber}
                   </strong>{" "}
                   of {pages.length} extracted pages
                 </span>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="xs"
+                    variant="secondary"
                     onClick={() =>
                       setCurrentPageIndex((prev) => Math.max(0, prev - 1))
                     }
                     disabled={currentPageIndex === 0}
-                    className="rounded-md border border-zinc-700 px-2.5 py-1 text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    Previous
-                  </button>
-                  <button
-                    type="button"
+                    <IconChevronLeft className="h-3.5 w-3.5" />
+                    <span>Prev</span>
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="secondary"
                     onClick={() =>
                       setCurrentPageIndex((prev) =>
                         Math.min(pages.length - 1, prev + 1),
                       )
                     }
                     disabled={currentPageIndex >= pages.length - 1}
-                    className="rounded-md border border-zinc-700 px-2.5 py-1 text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    Next
-                  </button>
+                    <span>Next</span>
+                    <IconChevronRight className="h-3.5 w-3.5" />
+                  </Button>
                 </div>
               </>
             ) : (
@@ -247,26 +267,31 @@ function DocumentPreviewDrawer({ previewTarget, onClose }) {
         )}
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4">
+        <div className="dp-scroll flex-1 overflow-y-auto px-5 py-5">
           {loading && (
-            <p className="text-sm text-zinc-400">Loading document preview...</p>
-          )}
-
-          {!loading && error && (
-            <div className="rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400">
-              {error}
+            <div className="space-y-3">
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-11/12" />
+              <Skeleton className="h-4 w-4/5" />
+              <Skeleton className="mt-4 h-4 w-full" />
+              <Skeleton className="h-4 w-9/12" />
+              <Skeleton className="h-4 w-10/12" />
             </div>
           )}
 
+          {!loading && error && <Alert variant="error">{error}</Alert>}
+
           {!loading && !error && displayedText && (
-            <HighlightedText
-              text={displayedText}
-              snippet={previewTarget.snippet}
-            />
+            <div className="rounded-xl border border-line bg-surface p-5">
+              <HighlightedText
+                text={displayedText}
+                snippet={previewTarget.snippet}
+              />
+            </div>
           )}
 
           {!loading && !error && !displayedText && (
-            <p className="text-sm text-zinc-400">
+            <p className="py-8 text-center text-sm text-ink-secondary">
               No extracted text available for preview.
             </p>
           )}

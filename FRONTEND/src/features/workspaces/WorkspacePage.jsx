@@ -1,8 +1,44 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import api from "../../services/api.js";
 import { streamAskQuestion } from "../../services/chatStream.js";
 import DocumentPreviewDrawer from "../../components/DocumentPreviewDrawer.jsx";
+import MarkdownRenderer from "../../components/MarkdownRenderer.jsx";
+import { BrandMark } from "../../components/BrandLogo.jsx";
+import {
+  Alert,
+  Badge,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  RenameDialog,
+  Skeleton,
+} from "../../components/UI.jsx";
+import {
+  IconArrowLeft,
+  IconArrowRight,
+  IconBookOpen,
+  IconCheck,
+  IconChevronDown,
+  IconCopy,
+  IconDownload,
+  IconEye,
+  IconFileText,
+  IconMessageSquare,
+  IconMoreVertical,
+  IconPaperclip,
+  IconPencil,
+  IconPlus,
+  IconRefresh,
+  IconSend,
+  IconSidebar,
+  IconSparkles,
+  IconSpinner,
+  IconStop,
+  IconTrash,
+  IconUpload,
+  IconX,
+} from "../../components/Icons.jsx";
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
 const MAX_BULK_FILES = 5;
@@ -15,31 +51,36 @@ const formatFileSize = (bytes = 0) => {
 };
 
 const getStageBadge = (document) => {
-  const stage = document.processingStage || document.embeddingStatus || "queued";
+  const stage =
+    document.processingStage || document.embeddingStatus || "queued";
 
   switch (stage) {
     case "completed":
       return {
-        label: "Completed",
-        classes: "bg-green-500/10 text-green-400",
+        label: "Indexed",
+        variant: "success",
+        barColor: "bg-[#16A34A]",
         isActive: false,
       };
     case "indexing":
       return {
         label: "Indexing vectors...",
-        classes: "bg-indigo-500/10 text-indigo-300",
+        variant: "indigo",
+        barColor: "bg-[#4F46E5] dark:bg-[#818CF8]",
         isActive: true,
       };
     case "processing":
       return {
         label: "Processing embeddings...",
-        classes: "bg-blue-500/10 text-blue-400",
+        variant: "blue",
+        barColor: "bg-[#2563EB] dark:bg-[#60A5FA]",
         isActive: true,
       };
     case "failed":
       return {
         label: "Failed",
-        classes: "bg-red-500/10 text-red-400",
+        variant: "error",
+        barColor: "bg-[#DC2626]",
         isActive: false,
       };
     case "queued":
@@ -47,14 +88,56 @@ const getStageBadge = (document) => {
     default:
       return {
         label: "Queued",
-        classes: "bg-yellow-500/10 text-yellow-400",
+        variant: "warning",
+        barColor: "bg-[#D97706] dark:bg-amber-400",
         isActive: true,
       };
   }
 };
 
+function CopyMessageButton({ text }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(text || "");
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      aria-label="Copy answer"
+      title="Copy answer"
+      className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-ink-muted transition hover:bg-subtle hover:text-ink"
+    >
+      {copied ? (
+        <>
+          <IconCheck className="h-3.5 w-3.5 text-[#16A34A] dark:text-emerald-400" />
+          <span className="text-[#16A34A] dark:text-emerald-400">Copied</span>
+        </>
+      ) : (
+        <>
+          <IconCopy className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Copy</span>
+        </>
+      )}
+    </button>
+  );
+}
+
 function WorkspacePage() {
   const { workspaceId } = useParams();
+  const navigate = useNavigate();
+
+  // Active workspace view tab ("chat" | "documents")
+  const [activeTab, setActiveTab] = useState("chat");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [workspace, setWorkspace] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -65,6 +148,7 @@ function WorkspacePage() {
   const [documentsError, setDocumentsError] = useState("");
 
   const [selectedFiles, setSelectedFiles] = useState([]);
+  const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [uploadSuccess, setUploadSuccess] = useState("");
@@ -79,9 +163,25 @@ function WorkspacePage() {
   const [deleteError, setDeleteError] = useState("");
   const [deleteSuccess, setDeleteSuccess] = useState("");
 
+  // Modal targets (replacing window.confirm / window.prompt)
+  const [docPendingDelete, setDocPendingDelete] = useState(null);
+  const [chatPendingRename, setChatPendingRename] = useState(null);
+  const [chatPendingDelete, setChatPendingDelete] = useState(null);
+
+  // Workspace rename / delete menu & modals
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [workspaceActionError, setWorkspaceActionError] = useState("");
+  const [workspaceRenameOpen, setWorkspaceRenameOpen] = useState(false);
+  const [workspaceRenaming, setWorkspaceRenaming] = useState(false);
+  const [workspaceDeleteOpen, setWorkspaceDeleteOpen] = useState(false);
+  const [workspaceDeleting, setWorkspaceDeleting] = useState(false);
+  const workspaceDeletingRef = useRef(false);
+  const workspaceMenuRef = useRef(null);
+
   // Polling refs for adaptive non-overlapping document refresh
   const pollingInFlightRef = useRef(false);
   const pollAttemptRef = useRef(0);
+  const fileInputRef = useRef(null);
 
   // Document preview drawer
   const [previewTarget, setPreviewTarget] = useState(null);
@@ -113,17 +213,155 @@ function WorkspacePage() {
   const [deletingChatId, setDeletingChatId] = useState(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState("");
+  const exportMenuRef = useRef(null);
 
   // Streaming & scroll isolation refs
   const streamAbortRef = useRef(null);
   const activeViewKeyRef = useRef("new");
   const messagesScrollRef = useRef(null);
+  const textareaRef = useRef(null);
   const isNearBottomRef = useRef(true);
 
   useEffect(() => {
     activeViewKeyRef.current = activeChatId || "new";
-    setExportMenuOpen(false);
   }, [activeChatId]);
+
+  // Close workspace menu on outside click or Escape
+  useEffect(() => {
+    if (!workspaceMenuOpen) return;
+
+    const handleClickOutside = (event) => {
+      if (
+        workspaceMenuRef.current &&
+        !workspaceMenuRef.current.contains(event.target)
+      ) {
+        setWorkspaceMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setWorkspaceMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [workspaceMenuOpen]);
+
+  const handleRenameWorkspace = async (newName) => {
+    if (!workspace || workspaceRenaming || newName === workspace.name) {
+      setWorkspaceRenameOpen(false);
+      return;
+    }
+
+    setWorkspaceRenaming(true);
+    setWorkspaceActionError("");
+
+    try {
+      const response = await api.patch(`/workspaces/${workspaceId}`, {
+        name: newName,
+      });
+      setWorkspace(response.data.workspace);
+      setWorkspaceRenameOpen(false);
+    } catch (err) {
+      setWorkspaceActionError(
+        err.response?.data?.message ||
+          "Failed to rename workspace. Please try again.",
+      );
+      setWorkspaceRenameOpen(false);
+    } finally {
+      setWorkspaceRenaming(false);
+    }
+  };
+
+  const handleDeleteWorkspace = async () => {
+    if (workspaceDeletingRef.current) return;
+
+    workspaceDeletingRef.current = true;
+    setWorkspaceDeleting(true);
+    setWorkspaceActionError("");
+
+    try {
+      await api.delete(`/workspaces/${workspaceId}`);
+      streamAbortRef.current?.abort();
+
+      try {
+        localStorage.removeItem(`devpilot-active-chat-${workspaceId}`);
+      } catch {
+        // Ignore storage errors
+      }
+
+      navigate("/", { replace: true });
+    } catch (err) {
+      setWorkspaceActionError(
+        err.response?.data?.message ||
+          "Failed to delete workspace. Please try again.",
+      );
+      setWorkspaceDeleteOpen(false);
+      // Re-fetch workspace to reflect any partial isDeleting state
+      try {
+        const refreshed = await api.get(`/workspaces/${workspaceId}`);
+        setWorkspace(refreshed.data.workspace);
+      } catch {
+        // Ignore secondary fetch error
+      }
+    } finally {
+      workspaceDeletingRef.current = false;
+      setWorkspaceDeleting(false);
+    }
+  };
+
+  // Close export dropdown on outside click or Escape
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+
+    const handleClickOutside = (event) => {
+      if (
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(event.target)
+      ) {
+        setExportMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setExportMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [exportMenuOpen]);
+
+  // Close mobile chat sidebar on Escape and lock background scroll
+  useEffect(() => {
+    if (!sidebarOpen) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setSidebarOpen(false);
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [sidebarOpen]);
 
   // Abort active stream on workspace change or unmount
   useEffect(() => {
@@ -152,6 +390,14 @@ function WorkspacePage() {
     isNearBottomRef.current = distanceFromBottom < 80;
   };
 
+  // Auto-resize composer textarea subtly
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+  }, [chatQuestion]);
+
   const fetchWorkspaceChats = useCallback(
     async (silent = false) => {
       try {
@@ -179,17 +425,6 @@ function WorkspacePage() {
     },
     [workspaceId],
   );
-
-  const fetchWorkspaceSuggestions = useCallback(async () => {
-    try {
-      const response = await api.get(
-        `/ai/workspaces/${workspaceId}/suggestions`,
-      );
-      setWorkspaceSuggestions(response.data.suggestions || []);
-    } catch {
-      setWorkspaceSuggestions([]);
-    }
-  }, [workspaceId]);
 
   // Load chat list and restore last selected conversation
   useEffect(() => {
@@ -277,6 +512,10 @@ function WorkspacePage() {
         setDeleteError("");
         setDeleteSuccess("");
         setPreviewTarget(null);
+        setWorkspaceMenuOpen(false);
+        setWorkspaceActionError("");
+        setWorkspaceRenameOpen(false);
+        setWorkspaceDeleteOpen(false);
 
         const response = await api.get(`/workspaces/${workspaceId}`);
         setWorkspace(response.data.workspace);
@@ -334,14 +573,45 @@ function WorkspacePage() {
   const completedDocCount = documents.filter(
     (doc) => doc.embeddingStatus === "completed",
   ).length;
+  const activeIndexingCount = documents.filter(
+    (doc) =>
+      doc.embeddingStatus === "pending" ||
+      doc.embeddingStatus === "processing",
+  ).length;
+  const failedDocCount = documents.filter(
+    (doc) => doc.embeddingStatus === "failed",
+  ).length;
 
   useEffect(() => {
-    if (completedDocCount > 0) {
-      fetchWorkspaceSuggestions();
-    } else {
-      setWorkspaceSuggestions([]);
-    }
-  }, [completedDocCount, fetchWorkspaceSuggestions]);
+    let cancelled = false;
+
+    const loadWorkspaceSuggestions = async () => {
+      if (completedDocCount <= 0) {
+        setWorkspaceSuggestions([]);
+        return;
+      }
+
+      try {
+        const response = await api.get(
+          `/ai/workspaces/${workspaceId}/suggestions`,
+        );
+
+        if (!cancelled) {
+          setWorkspaceSuggestions(response.data.suggestions || []);
+        }
+      } catch {
+        if (!cancelled) {
+          setWorkspaceSuggestions([]);
+        }
+      }
+    };
+
+    loadWorkspaceSuggestions();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, completedDocCount]);
 
   // Adaptive non-overlapping polling while any document is pending or processing
   useEffect(() => {
@@ -366,6 +636,21 @@ function WorkspacePage() {
 
     return () => clearTimeout(timeoutId);
   }, [documents, fetchDocuments]);
+
+  // File selection helper (supports input + drag-and-drop)
+  const applySelectedFiles = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+    setSelectedFiles(incoming);
+    setUploadError("");
+    setUploadSuccess("");
+    setBulkUploadFailures([]);
+  };
+
+  const removeSelectedFile = (indexToRemove) => {
+    setSelectedFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove));
+    setUploadError("");
+  };
 
   // Single or bulk PDF upload
   const handleUpload = async (event) => {
@@ -438,7 +723,9 @@ function WorkspacePage() {
       }
 
       setSelectedFiles([]);
-      event.target.reset();
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       pollAttemptRef.current = 0;
       await fetchDocuments();
     } catch (err) {
@@ -506,13 +793,10 @@ function WorkspacePage() {
     }
   };
 
-  // Delete document
-  const handleDelete = async (documentId, documentName) => {
-    const confirmed = window.confirm(
-      `Are you sure you want to delete "${documentName}"? This will also remove its indexed vectors.`,
-    );
-
-    if (!confirmed) return;
+  // Delete document (confirmed via accessible modal)
+  const confirmDeleteDocument = async () => {
+    if (!docPendingDelete) return;
+    const { _id: documentId } = docPendingDelete;
 
     setDeletingIds((prev) => ({
       ...prev,
@@ -536,11 +820,13 @@ function WorkspacePage() {
       setDeleteSuccess(
         response.data?.message || "Document deleted successfully.",
       );
+      setDocPendingDelete(null);
     } catch (err) {
       setDeleteError(
         err.response?.data?.message ||
           "Failed to delete document. Please try again.",
       );
+      setDocPendingDelete(null);
     } finally {
       setDeletingIds((prev) => {
         const next = { ...prev };
@@ -554,6 +840,7 @@ function WorkspacePage() {
   const handleNewChat = () => {
     if (deletingChatId) return;
 
+    setExportMenuOpen(false);
     setActiveChatId(null);
     setChatMessages([]);
     setChatQuestion("");
@@ -563,6 +850,8 @@ function WorkspacePage() {
     setSuggestionsDismissed(false);
     setHistoryHasMore(false);
     setHistoryCursor(null);
+    setSidebarOpen(false);
+    setActiveTab("chat");
     isNearBottomRef.current = true;
 
     localStorage.removeItem(`devpilot-active-chat-${workspaceId}`);
@@ -570,10 +859,19 @@ function WorkspacePage() {
 
   // Open selected conversation
   const handleSelectChat = async (chatId) => {
-    if (!chatId || chatId === activeChatId || historyLoading || deletingChatId) {
+    if (
+      !chatId ||
+      chatId === activeChatId ||
+      historyLoading ||
+      deletingChatId
+    ) {
+      setSidebarOpen(false);
       return;
     }
 
+    setExportMenuOpen(false);
+    setSidebarOpen(false);
+    setActiveTab("chat");
     setHistoryLoading(true);
     setChatError("");
     setChatMessages([]);
@@ -603,30 +901,15 @@ function WorkspacePage() {
     }
   };
 
-  // Rename conversation
-  const handleRenameChat = async (chat) => {
-    if (renamingChatId || chatSending || deletingChatId) return;
+  // Submit rename conversation (via accessible modal)
+  const submitRenameChat = async (trimmedTitle) => {
+    const chat = chatPendingRename;
+    if (!chat || renamingChatId || chatSending || deletingChatId) return;
 
-    const newTitle = window.prompt(
-      "Enter new conversation title:",
-      chat.title || "New Chat",
-    );
-
-    if (newTitle === null) return;
-
-    const trimmedTitle = newTitle.trim();
-
-    if (!trimmedTitle) {
-      window.alert("Chat title cannot be empty.");
+    if (trimmedTitle === chat.title) {
+      setChatPendingRename(null);
       return;
     }
-
-    if (trimmedTitle.length > 80) {
-      window.alert("Chat title cannot exceed 80 characters.");
-      return;
-    }
-
-    if (trimmedTitle === chat.title) return;
 
     setRenamingChatId(chat._id);
     setChatsError("");
@@ -648,18 +931,22 @@ function WorkspacePage() {
             : item,
         ),
       );
+      setChatPendingRename(null);
     } catch (err) {
-      window.alert(
+      setChatsError(
         err.response?.data?.message || "Failed to rename conversation.",
       );
+      setChatPendingRename(null);
     } finally {
       setRenamingChatId(null);
     }
   };
 
-  // Delete conversation
-  const handleDeleteChat = async (chat) => {
+  // Confirm delete conversation (via accessible modal)
+  const confirmDeleteChat = async () => {
+    const chat = chatPendingDelete;
     if (
+      !chat ||
       deletingChatId ||
       chatSending ||
       renamingChatId ||
@@ -667,12 +954,6 @@ function WorkspacePage() {
     ) {
       return;
     }
-
-    const confirmed = window.confirm(
-      `Are you sure you want to delete "${chat.title || "New Chat"}"? This will permanently delete its conversation and messages.`,
-    );
-
-    if (!confirmed) return;
 
     setDeletingChatId(chat._id);
     setChatsError("");
@@ -686,6 +967,7 @@ function WorkspacePage() {
       );
 
       if (activeChatId === chat._id) {
+        setExportMenuOpen(false);
         setActiveChatId(null);
         setChatMessages([]);
         setChatQuestion("");
@@ -695,11 +977,13 @@ function WorkspacePage() {
 
         localStorage.removeItem(`devpilot-active-chat-${workspaceId}`);
       }
+      setChatPendingDelete(null);
     } catch (err) {
       setChatsError(
         err.response?.data?.message ||
           "Failed to delete conversation. Please try again.",
       );
+      setChatPendingDelete(null);
     } finally {
       setDeletingChatId(null);
     }
@@ -989,8 +1273,22 @@ function WorkspacePage() {
 
   // Ask AI
   const handleAskAI = async (event) => {
-    event.preventDefault();
+    event?.preventDefault();
     await handleSubmitChatQuestion(chatQuestion);
+  };
+
+  const handleComposerKeyDown = (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (
+        chatQuestion.trim() &&
+        !chatSending &&
+        !historyLoading &&
+        !deletingChatId
+      ) {
+        handleSubmitChatQuestion(chatQuestion);
+      }
+    }
   };
 
   const activeChat = workspaceChats.find((c) => c._id === activeChatId);
@@ -1000,671 +1298,1384 @@ function WorkspacePage() {
       ? workspaceSuggestions
       : suggestions;
 
+  /* ------------------------ Loading / Error Views ------------------------ */
   if (loading) {
-    return <p className="text-zinc-400">Loading workspace...</p>;
-  }
-
-  if (error) {
     return (
-      <div>
-        <p className="text-red-400">{error}</p>
-        <Link to="/" className="text-violet-400">
-          Back to workspaces
-        </Link>
+      <div className="space-y-6 animate-dp-fade">
+        <Skeleton className="h-4 w-32" />
+        <div className="flex items-center justify-between border-b border-line pb-5">
+          <div className="space-y-2">
+            <Skeleton className="h-7 w-56" />
+            <Skeleton className="h-4 w-80" />
+          </div>
+          <Skeleton className="h-9 w-44 rounded-xl" />
+        </div>
+        <Skeleton className="h-[34rem] w-full rounded-2xl" />
       </div>
     );
   }
 
-  return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      <Link to="/" className="text-sm text-violet-400 hover:text-violet-300">
-        ← Back to workspaces
-      </Link>
-
-      {/* Workspace details */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-6 sm:p-8">
-        <p className="mb-2 text-xs font-medium uppercase tracking-widest text-violet-400">
-          Workspace
-        </p>
-
-        <h1 className="text-2xl font-bold text-white sm:text-3xl">
-          {workspace.name}
-        </h1>
-
-        <p className="mt-2 text-sm text-zinc-400">
-          {workspace.description || "No description provided."}
-        </p>
-      </section>
-
-      {/* Upload document (single or bulk up to 5 PDFs) */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-6">
-        <h2 className="text-lg font-semibold text-white">
-          Upload project documentation
-        </h2>
-
-        <p className="mt-1 text-sm text-zinc-400">
-          Select up to {MAX_BULK_FILES} PDFs (max 5 MB each) containing your
-          project documentation.
-        </p>
-
-        <form onSubmit={handleUpload} className="mt-4 space-y-4">
-          <input
-            type="file"
-            accept=".pdf,application/pdf"
-            multiple
-            onChange={(event) => {
-              const files = Array.from(event.target.files || []);
-              setSelectedFiles(files);
-              setUploadError("");
-              setUploadSuccess("");
-              setBulkUploadFailures([]);
-            }}
-            className="block w-full rounded-xl border border-zinc-700 bg-zinc-950 p-3 text-sm text-zinc-300 file:mr-4 file:rounded-lg file:border-0 file:bg-violet-600 file:px-4 file:py-2 file:font-medium file:text-white hover:file:bg-violet-500"
-          />
-
-          {selectedFiles.length > 0 && (
-            <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-400">
-              <p className="font-medium text-zinc-300">
-                Selected ({selectedFiles.length}):
-              </p>
-              <ul className="mt-1.5 space-y-1">
-                {selectedFiles.map((file, idx) => (
-                  <li key={`${file.name}-${idx}`} className="truncate">
-                    {file.name} · {formatFileSize(file.size)}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {uploadError && <p className="text-sm text-red-400">{uploadError}</p>}
-
-          {uploadSuccess && (
-            <p className="text-sm text-green-400">{uploadSuccess}</p>
-          )}
-
-          {bulkUploadFailures.length > 0 && (
-            <div className="rounded-xl border border-red-500/20 bg-red-500/10 p-3 text-xs text-red-300">
-              <p className="font-semibold">Some files could not be uploaded:</p>
-              <ul className="mt-1.5 space-y-1">
-                {bulkUploadFailures.map((item, idx) => (
-                  <li key={`${item.fileName}-${idx}`}>
-                    <strong>{item.fileName}:</strong> {item.message}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={uploading || selectedFiles.length === 0}
-            className="rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
+  if (error) {
+    return (
+      <div className="mx-auto max-w-lg py-10">
+        <Alert variant="error">{error}</Alert>
+        <div className="mt-4">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#4F46E5] hover:underline dark:text-[#818CF8]"
           >
-            {uploading
-              ? "Uploading..."
-              : selectedFiles.length > 1
-                ? `Upload ${selectedFiles.length} PDFs`
-                : "Upload PDF"}
-          </button>
-        </form>
-      </section>
-
-      {/* Uploaded documents */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-6">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-white">
-              Project documents
-            </h2>
-            <p className="mt-1 text-sm text-zinc-400">
-              PDFs uploaded to this workspace.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => fetchDocuments()}
-            disabled={documentsLoading}
-            className="text-sm text-violet-400 hover:text-violet-300 disabled:opacity-50"
-          >
-            Refresh
-          </button>
+            <IconArrowLeft className="h-4 w-4" />
+            Back to workspaces
+          </Link>
         </div>
+      </div>
+    );
+  }
 
-        {retryError && (
-          <p className="mt-4 text-sm text-red-400">{retryError}</p>
-        )}
-        {retrySuccess && (
-          <p className="mt-4 text-sm text-green-400">{retrySuccess}</p>
-        )}
-        {deleteError && (
-          <p className="mt-4 text-sm text-red-400">{deleteError}</p>
-        )}
-        {deleteSuccess && (
-          <p className="mt-4 text-sm text-green-400">{deleteSuccess}</p>
-        )}
+  /* ------------------------ Reusable Sidebar JSX ------------------------- */
+  const renderChatSidebarContent = () => (
+    <div className="flex h-full flex-col">
+      <div className="p-3">
+        <Button
+          variant="primary"
+          size="md"
+          onClick={handleNewChat}
+          disabled={Boolean(deletingChatId)}
+          className="w-full"
+        >
+          <IconPlus className="h-4 w-4" />
+          <span>New chat</span>
+        </Button>
+      </div>
 
-        {documentsLoading && (
-          <p className="mt-5 text-sm text-zinc-400">Loading documents...</p>
-        )}
+      <div className="flex items-center justify-between px-3.5 pb-2 pt-1">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+          History
+        </span>
 
-        {!documentsLoading && documentsError && (
-          <div className="mt-5">
-            <p className="text-sm text-red-400">{documentsError}</p>
-            <button
-              type="button"
-              onClick={() => fetchDocuments()}
-              className="mt-2 text-sm text-violet-400"
-            >
-              Try again
-            </button>
+        <button
+          type="button"
+          onClick={() => fetchWorkspaceChats()}
+          disabled={chatsLoading || Boolean(deletingChatId)}
+          title="Refresh conversations"
+          aria-label="Refresh conversations"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-muted transition hover:bg-subtle hover:text-ink disabled:opacity-40"
+        >
+          <IconRefresh
+            className={`h-3.5 w-3.5 ${chatsLoading ? "animate-spin" : ""}`}
+          />
+        </button>
+      </div>
+
+      {chatsError && (
+        <div className="px-3 pb-2">
+          <Alert variant="error" className="px-2.5 py-2 text-xs">
+            {chatsError}
+          </Alert>
+        </div>
+      )}
+
+      <div className="dp-scroll flex-1 space-y-1 overflow-y-auto px-2 pb-3">
+        {chatsLoading && (
+          <div className="space-y-2 px-1 py-2">
+            {[1, 2, 3].map((i) => (
+              <Skeleton key={i} className="h-11 w-full rounded-lg" />
+            ))}
           </div>
         )}
 
-        {!documentsLoading && !documentsError && documents.length === 0 && (
-          <p className="mt-5 rounded-xl border border-dashed border-zinc-700 p-6 text-center text-sm text-zinc-400">
-            No documents uploaded yet. Upload your first PDF above.
+        {!chatsLoading && !chatsError && workspaceChats.length === 0 && (
+          <p className="mx-1 mt-2 rounded-xl border border-dashed border-line-strong px-3 py-5 text-center text-xs leading-5 text-ink-muted">
+            No conversations yet. Ask a question to start a thread.
           </p>
         )}
 
-        {!documentsLoading && !documentsError && documents.length > 0 && (
-          <div className="mt-5 space-y-3">
-            {documents.map((document) => {
-              const badge = getStageBadge(document);
-
-              return (
-                <div
-                  key={document._id}
-                  className="rounded-xl border border-zinc-800 bg-zinc-950 p-4"
-                >
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-violet-500/10 text-xs font-bold text-violet-400">
-                      PDF
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium text-white">
-                        {document.name}
-                      </p>
-
-                      <p className="mt-1 text-xs text-zinc-500">
-                        {document.fileSize > 0 &&
-                          `${formatFileSize(document.fileSize)} · `}
-                        {document.totalPages > 0 &&
-                          `${document.totalPages} ${document.totalPages === 1 ? "page" : "pages"} · `}
-                        Uploaded{" "}
-                        {new Date(document.createdAt).toLocaleDateString()}
-                      </p>
-                    </div>
-
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      {document.embeddingStatus === "completed" && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPreviewTarget({
-                              documentId: document._id,
-                              documentName: document.name,
-                            })
-                          }
-                          className="rounded-lg border border-zinc-700 px-3 py-1 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
-                        >
-                          Preview
-                        </button>
-                      )}
-
-                      {document.embeddingStatus === "failed" && (
-                        <button
-                          type="button"
-                          onClick={() => handleRetry(document._id)}
-                          disabled={Boolean(retryingIds[document._id])}
-                          className="rounded-lg border border-violet-500/30 bg-violet-600/15 px-3 py-1 text-xs font-medium text-violet-300 transition hover:bg-violet-600/25 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          {retryingIds[document._id] ? "Retrying..." : "Retry"}
-                        </button>
-                      )}
-
-                      <span
-                        className={`rounded-full px-3 py-1 text-xs font-medium ${badge.classes}`}
-                      >
-                        {badge.label}
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleDelete(document._id, document.name)
-                        }
-                        disabled={Boolean(deletingIds[document._id])}
-                        className="rounded-lg border border-red-500/30 bg-red-600/10 px-3 py-1 text-xs font-medium text-red-400 transition hover:bg-red-600/20 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {deletingIds[document._id] ? "Deleting..." : "Delete"}
-                      </button>
-                    </div>
-                  </div>
-
-                  {badge.isActive && (
-                    <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-zinc-800">
-                      <div className="h-full w-1/2 animate-pulse rounded-full bg-violet-500/80" />
-                    </div>
-                  )}
-
-                  {document.embeddingStatus === "failed" &&
-                    document.processingError && (
-                      <p className="mt-3 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                        {document.processingError}
-                      </p>
-                    )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* AI Chat and multi-chat sidebar */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4 sm:p-6">
-        <div className="flex flex-col gap-5 md:flex-row">
-          {/* Conversation sidebar */}
-          <aside className="w-full shrink-0 md:w-64">
-            <button
-              type="button"
-              onClick={handleNewChat}
-              disabled={Boolean(deletingChatId)}
-              className="w-full rounded-xl bg-violet-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
+        {workspaceChats.map((chat) => {
+          const isActive = activeChatId === chat._id;
+          return (
+            <div
+              key={chat._id}
+              className={`group relative flex items-center gap-1 rounded-xl px-2.5 py-2 transition-colors duration-150 ${
+                isActive
+                  ? "bg-[var(--brand-soft)] text-ink"
+                  : "text-ink-secondary hover:bg-subtle hover:text-ink"
+              }`}
             >
-              + New chat
-            </button>
-
-            <div className="mt-4 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-zinc-300">
-                Conversations
-              </h3>
+              {isActive && (
+                <span
+                  className="absolute left-0 top-2.5 bottom-2.5 w-0.5 rounded-full bg-[#4F46E5] dark:bg-[#818CF8]"
+                  aria-hidden="true"
+                />
+              )}
 
               <button
                 type="button"
-                onClick={() => fetchWorkspaceChats()}
-                disabled={chatsLoading || Boolean(deletingChatId)}
-                className="text-xs text-violet-400 hover:text-violet-300 disabled:opacity-50"
+                onClick={() => handleSelectChat(chat._id)}
+                disabled={
+                  historyLoading ||
+                  Boolean(renamingChatId) ||
+                  Boolean(deletingChatId)
+                }
+                className="min-w-0 flex-1 text-left disabled:opacity-50"
               >
-                Refresh
-              </button>
-            </div>
-
-            {chatsError && (
-              <p className="mt-3 text-xs text-red-400">{chatsError}</p>
-            )}
-
-            {chatsLoading && (
-              <p className="mt-3 text-sm text-zinc-500">Loading chats...</p>
-            )}
-
-            {!chatsLoading && !chatsError && workspaceChats.length === 0 && (
-              <p className="mt-3 rounded-lg border border-dashed border-zinc-700 p-3 text-xs text-zinc-500">
-                No saved conversations yet. Ask your first question to create
-                one.
-              </p>
-            )}
-
-            <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">
-              {workspaceChats.map((chat) => (
-                <div
-                  key={chat._id}
-                  className={`flex items-center gap-1 rounded-xl border p-2 transition ${
-                    activeChatId === chat._id
-                      ? "border-violet-500/40 bg-violet-600/15"
-                      : "border-zinc-800 bg-zinc-950 hover:border-zinc-700"
+                <span
+                  title={chat.title || "New Chat"}
+                  className={`block truncate text-sm ${
+                    isActive ? "font-semibold text-ink" : "font-medium text-ink"
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => handleSelectChat(chat._id)}
-                    disabled={
-                      historyLoading ||
-                      Boolean(renamingChatId) ||
-                      Boolean(deletingChatId)
-                    }
-                    className="min-w-0 flex-1 px-2 py-2 text-left disabled:opacity-50"
-                  >
-                    <span
-                      title={chat.title || "New Chat"}
-                      className="block truncate text-sm font-medium text-zinc-200"
-                    >
-                      {chat.title || "New Chat"}
-                    </span>
+                  {chat.title || "New Chat"}
+                </span>
 
-                    <span className="mt-1 block text-xs text-zinc-500">
-                      {chat.lastMessageAt
-                        ? new Date(chat.lastMessageAt).toLocaleDateString()
-                        : new Date(chat.createdAt).toLocaleDateString()}
-                    </span>
-                  </button>
+                <span className="mt-0.5 block text-[11px] text-ink-muted">
+                  {chat.lastMessageAt
+                    ? new Date(chat.lastMessageAt).toLocaleDateString(
+                        undefined,
+                        { month: "short", day: "numeric" },
+                      )
+                    : new Date(chat.createdAt).toLocaleDateString(undefined, {
+                        month: "short",
+                        day: "numeric",
+                      })}
+                </span>
+              </button>
 
-                  {/* Rename button */}
-                  <button
-                    type="button"
-                    onClick={() => handleRenameChat(chat)}
-                    disabled={
-                      chatSending ||
-                      Boolean(renamingChatId) ||
-                      Boolean(deletingChatId)
-                    }
-                    title="Rename conversation"
-                    className="shrink-0 rounded-lg px-2 py-2 text-sm text-zinc-400 transition hover:bg-zinc-800 hover:text-violet-300 disabled:opacity-50"
-                  >
-                    {renamingChatId === chat._id ? "..." : "✏️"}
-                  </button>
-
-                  {/* Delete button */}
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteChat(chat)}
-                    disabled={
-                      chatSending ||
-                      Boolean(renamingChatId) ||
-                      Boolean(deletingChatId) ||
-                      historyLoading
-                    }
-                    title="Delete conversation"
-                    className="shrink-0 rounded-lg px-2 py-2 text-sm text-zinc-400 transition hover:bg-red-500/10 hover:text-red-400 disabled:opacity-50"
-                  >
-                    {deletingChatId === chat._id ? "..." : "🗑️"}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </aside>
-
-          {/* Active conversation */}
-          <div className="min-w-0 flex-1 border-t border-zinc-800 pt-5 md:border-l md:border-t-0 md:pl-6 md:pt-0">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-semibold text-white">
-                  {activeChat?.title || "AI project assistant"}
-                </h2>
-                <p className="mt-1 text-sm text-zinc-400">
-                  Ask questions about your uploaded project documents. Follow-up
-                  questions stay within this conversation.
-                </p>
-              </div>
-
-              {activeChatId && chatMessages.length > 0 && (
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setExportMenuOpen((prev) => !prev)}
-                    disabled={Boolean(exportingFormat)}
-                    className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800 disabled:opacity-50"
-                  >
-                    {exportingFormat
-                      ? `Exporting ${exportingFormat.toUpperCase()}...`
-                      : "Export ▾"}
-                  </button>
-
-                  {exportMenuOpen && (
-                    <div className="absolute right-0 z-20 mt-2 w-44 rounded-xl border border-zinc-800 bg-zinc-950 p-1.5 shadow-xl">
-                      <button
-                        type="button"
-                        onClick={() => handleExportChat("md")}
-                        className="block w-full rounded-lg px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-zinc-800"
-                      >
-                        Markdown (.md)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleExportChat("pdf")}
-                        className="block w-full rounded-lg px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-zinc-800"
-                      >
-                        PDF Document (.pdf)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleExportChat("txt")}
-                        className="block w-full rounded-lg px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-zinc-800"
-                      >
-                        Plain Text (.txt)
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Chat messages scroll container */}
-            <div
-              ref={messagesScrollRef}
-              onScroll={handleMessagesScroll}
-              className="mt-5 max-h-[34rem] space-y-4 overflow-y-auto pr-1"
-            >
-              {historyLoading && (
-                <p className="text-sm text-zinc-400">
-                  Restoring conversation...
-                </p>
-              )}
-
-              {!historyLoading && historyHasMore && (
+              <div
+                className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+                  isActive
+                    ? "opacity-100"
+                    : "opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+                }`}
+              >
                 <button
                   type="button"
-                  onClick={loadOlderMessages}
-                  disabled={loadingOlder}
-                  className="mx-auto block rounded-lg border border-zinc-700 px-4 py-2 text-sm text-violet-300 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={() => setChatPendingRename(chat)}
+                  disabled={
+                    chatSending ||
+                    Boolean(renamingChatId) ||
+                    Boolean(deletingChatId)
+                  }
+                  title="Rename conversation"
+                  aria-label="Rename conversation"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition hover:bg-surface hover:text-ink disabled:opacity-40"
                 >
-                  {loadingOlder
-                    ? "Loading older messages..."
-                    : "Load older messages"}
-                </button>
-              )}
-
-              {chatMessages.length === 0 && !historyLoading && (
-                <div className="rounded-xl border border-dashed border-zinc-700 p-6 text-center">
-                  <p className="text-zinc-300">
-                    Start a conversation with your documents.
-                  </p>
-                  <p className="mt-2 text-sm text-zinc-500">
-                    {completedDocCount > 0
-                      ? "Pick a suggested question below or type your own."
-                      : "Upload and index a PDF above to ask document-grounded questions."}
-                  </p>
-                </div>
-              )}
-
-              {chatMessages.map((message, index) => (
-                <div
-                  key={message._id || message.clientId || index}
-                  className={`rounded-xl p-4 ${
-                    message.role === "user"
-                      ? "ml-6 border border-violet-500/20 bg-violet-600/15 sm:ml-10"
-                      : "mr-6 border border-zinc-800 bg-zinc-950 sm:mr-10"
-                  }`}
-                >
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-violet-400">
-                      {message.role === "user" ? "You" : "DevPilot AI"}
-                    </p>
-
-                    {message.streaming && (
-                      <span className="text-xs text-zinc-400">
-                        {streamingStatus === "retrieving"
-                          ? "Searching documents..."
-                          : "Generating..."}
-                      </span>
-                    )}
-                  </div>
-
-                  {message.streaming && !message.content ? (
-                    <p className="text-sm text-zinc-400">
-                      {streamingStatus === "retrieving"
-                        ? "Searching workspace documents..."
-                        : "Thinking..."}
-                    </p>
+                  {renamingChatId === chat._id ? (
+                    <IconSpinner className="h-3.5 w-3.5" />
                   ) : (
-                    <p className="whitespace-pre-wrap text-sm leading-6 text-zinc-200">
-                      {message.content}
-                      {message.streaming && (
-                        <span className="ml-1 inline-block h-4 w-1.5 animate-pulse bg-violet-400 align-middle" />
-                      )}
-                    </p>
+                    <IconPencil className="h-3.5 w-3.5" />
                   )}
+                </button>
 
-                  {message.role === "user" && message.failed && (
-                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-red-500/20 pt-2">
-                      <span className="text-xs text-red-400">
-                        {message.stopped
-                          ? "Response stopped."
-                          : "Message failed to get an AI response."}
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleSubmitChatQuestion(
-                            message.content,
-                            message.clientId,
-                          )
-                        }
-                        disabled={chatSending || historyLoading}
-                        className="rounded-lg border border-violet-500/30 bg-violet-600/20 px-3 py-1 text-xs font-medium text-violet-300 transition hover:bg-violet-600/30 disabled:opacity-50"
-                      >
-                        Retry
-                      </button>
-                    </div>
+                <button
+                  type="button"
+                  onClick={() => setChatPendingDelete(chat)}
+                  disabled={
+                    chatSending ||
+                    Boolean(renamingChatId) ||
+                    Boolean(deletingChatId) ||
+                    historyLoading
+                  }
+                  title="Delete conversation"
+                  aria-label="Delete conversation"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:opacity-40 dark:hover:bg-red-500/15 dark:hover:text-red-400"
+                >
+                  {deletingChatId === chat._id ? (
+                    <IconSpinner className="h-3.5 w-3.5" />
+                  ) : (
+                    <IconTrash className="h-3.5 w-3.5" />
                   )}
-
-                  {/* Clickable Source Citations */}
-                  {message.role === "assistant" &&
-                    !message.streaming &&
-                    message.sources?.length > 0 && (
-                      <div className="mt-4 border-t border-zinc-800 pt-3">
-                        <p className="mb-2.5 text-xs font-semibold text-zinc-400">
-                          Sources (click to preview)
-                        </p>
-
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          {message.sources.map((source) => (
-                            <button
-                              key={`${source.documentId}-${source.chunkIndex}`}
-                              type="button"
-                              onClick={() => setPreviewTarget(source)}
-                              className="rounded-lg border border-zinc-800 bg-zinc-900 p-3 text-left transition hover:border-violet-500/40 hover:bg-zinc-800/80"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="text-xs font-semibold text-violet-300">
-                                  [Source {source.sourceNumber}]
-                                </span>
-
-                                <div className="flex items-center gap-2 text-[11px] text-zinc-400">
-                                  {Number.isInteger(source.pageNumber) && (
-                                    <span>Page {source.pageNumber}</span>
-                                  )}
-                                  {typeof source.score === "number" && (
-                                    <span>
-                                      {Math.round(source.score * 100)}% match
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              <p className="mt-1.5 truncate text-xs font-medium text-zinc-200">
-                                {source.documentName || "Unknown document"}
-                              </p>
-
-                              {source.snippet && (
-                                <p className="mt-1 line-clamp-2 text-xs text-zinc-400">
-                                  {source.snippet}
-                                </p>
-                              )}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                </div>
-              ))}
+                </button>
+              </div>
             </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 
-            {chatError && (
-              <p className="mt-4 rounded-lg bg-red-500/10 p-3 text-sm text-red-400">
-                {chatError}
-              </p>
+  return (
+    <div className="space-y-5 animate-dp-fade">
+      {/* Workspace Header & Tab Switcher */}
+      <header className="flex flex-col gap-4 border-b border-line pb-5 lg:flex-row lg:items-end lg:justify-between">
+        <div className="min-w-0">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary transition hover:text-ink"
+          >
+            <IconArrowLeft className="h-3.5 w-3.5" />
+            <span>All workspaces</span>
+          </Link>
+
+          <div className="mt-2 flex flex-wrap items-center gap-2.5">
+            <h1 className="truncate text-2xl font-bold tracking-tight text-ink sm:text-[26px]">
+              {workspace.name}
+            </h1>
+
+            {activeIndexingCount > 0 && (
+              <Badge variant="blue" dot pulse>
+                {activeIndexingCount} indexing
+              </Badge>
             )}
 
-            {/* Suggested questions */}
-            {!chatSending &&
-              !historyLoading &&
-              displayedSuggestions.length > 0 && (
-                <div className="mt-4 rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-zinc-400">
-                      Suggested questions
+            {activeIndexingCount === 0 && completedDocCount > 0 && (
+              <Badge variant="teal" dot>
+                {completedDocCount}{" "}
+                {completedDocCount === 1 ? "doc indexed" : "docs indexed"}
+              </Badge>
+            )}
+
+            {failedDocCount > 0 && (
+              <Badge variant="error" dot>
+                {failedDocCount} failed
+              </Badge>
+            )}
+          </div>
+
+          <p className="mt-1 max-w-2xl text-sm text-ink-secondary">
+            {workspace.description || "Upload PDFs and ask document-grounded questions."}
+          </p>
+        </div>
+
+        {/* Segmented View Tabs + Workspace Actions */}
+        <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto">
+          <div
+            role="tablist"
+            aria-label="Workspace sections"
+            className="inline-flex rounded-xl border border-line bg-subtle/80 p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "chat"}
+              onClick={() => setActiveTab("chat")}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-1.5 text-sm font-medium transition-all ${
+                activeTab === "chat"
+                  ? "bg-surface text-ink shadow-dp-xs"
+                  : "text-ink-secondary hover:text-ink"
+              }`}
+            >
+              <IconMessageSquare className="h-4 w-4" />
+              <span>AI Chat</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "documents"}
+              onClick={() => setActiveTab("documents")}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-1.5 text-sm font-medium transition-all ${
+                activeTab === "documents"
+                  ? "bg-surface text-ink shadow-dp-xs"
+                  : "text-ink-secondary hover:text-ink"
+              }`}
+            >
+              <IconFileText className="h-4 w-4" />
+              <span>Documents</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums ${
+                  activeTab === "documents"
+                    ? "bg-subtle text-ink"
+                    : "bg-surface/80 text-ink-secondary"
+                }`}
+              >
+                {documents.length}
+              </span>
+            </button>
+          </div>
+
+          {/* Workspace three-dot actions menu */}
+          <div className="relative" ref={workspaceMenuRef}>
+            <button
+              type="button"
+              onClick={() => setWorkspaceMenuOpen((prev) => !prev)}
+              aria-label="Workspace actions"
+              aria-haspopup="menu"
+              aria-expanded={workspaceMenuOpen}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-surface text-ink-secondary shadow-dp-xs transition hover:border-line-strong hover:bg-subtle hover:text-ink"
+            >
+              <IconMoreVertical className="h-4 w-4" />
+            </button>
+
+            {workspaceMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Workspace actions menu"
+                className="absolute right-0 z-20 mt-1.5 w-48 rounded-xl border border-line bg-elevated p-1.5 shadow-dp-lg animate-dp-modal"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={Boolean(workspace.isDeleting)}
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    setWorkspaceRenameOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink transition hover:bg-subtle disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <IconPencil className="h-3.5 w-3.5 text-ink-secondary" />
+                  <span>Rename workspace</span>
+                </button>
+
+                <div className="my-1 h-px bg-line" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={workspaceDeleting}
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    setWorkspaceDeleteOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#DC2626] transition hover:bg-[#FEF2F2] disabled:cursor-not-allowed disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-500/15"
+                >
+                  <IconTrash className="h-3.5 w-3.5" />
+                  <span>
+                    {workspace.isDeleting
+                      ? "Retry delete"
+                      : "Delete workspace"}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {workspace.isDeleting && (
+        <Alert variant="warning">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs sm:text-sm">
+              A previous deletion attempt for this workspace did not finish.
+              New uploads and chats are paused until cleanup completes.
+            </span>
+            <Button
+              size="sm"
+              variant="danger"
+              loading={workspaceDeleting}
+              onClick={() => setWorkspaceDeleteOpen(true)}
+            >
+              Retry delete
+            </Button>
+          </div>
+        </Alert>
+      )}
+
+      {workspaceActionError && (
+        <Alert variant="error" onDismiss={() => setWorkspaceActionError("")}>
+          {workspaceActionError}
+        </Alert>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1: DOCUMENTS & UPLOAD                                          */}
+      {/* ================================================================= */}
+      {activeTab === "documents" && (
+        <div className="space-y-6 animate-dp-fade">
+          {/* Upload Dropzone Card */}
+          <section className="rounded-2xl border border-line bg-surface p-5 shadow-dp-xs sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-ink">
+                  Upload PDF documentation
+                </h2>
+                <p className="mt-1 text-sm text-ink-secondary">
+                  Add up to {MAX_BULK_FILES} PDF files (max 5 MB each). Text is
+                  extracted, chunked, and indexed automatically.
+                </p>
+              </div>
+              <Badge variant="neutral">PDF · Max 5 MB</Badge>
+            </div>
+
+            <form onSubmit={handleUpload} className="mt-5 space-y-4">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragging(false);
+                  applySelectedFiles(e.dataTransfer.files);
+                }}
+                onClick={() => fileInputRef.current?.click()}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                className={`group flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-9 text-center transition-all duration-150 ${
+                  isDragging
+                    ? "border-[#4F46E5] bg-[var(--brand-soft)]"
+                    : "border-line-strong bg-subtle/40 hover:border-[#4F46E5]/60 hover:bg-subtle/70"
+                }`}
+              >
+                <div
+                  className={`flex h-12 w-12 items-center justify-center rounded-xl border transition-colors ${
+                    isDragging
+                      ? "border-[var(--brand-border)] bg-surface text-[#4F46E5]"
+                      : "border-line bg-surface text-ink-secondary group-hover:text-[#4F46E5] dark:group-hover:text-[#818CF8]"
+                  }`}
+                >
+                  <IconUpload className="h-5 w-5" />
+                </div>
+
+                <p className="mt-3.5 text-sm font-medium text-ink">
+                  <span className="text-[#4F46E5] dark:text-[#818CF8]">
+                    Click to browse
+                  </span>{" "}
+                  or drag and drop PDFs here
+                </p>
+                <p className="mt-1 text-xs text-ink-muted">
+                  Supports single or bulk upload (up to {MAX_BULK_FILES} files)
+                </p>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  multiple
+                  onChange={(event) => applySelectedFiles(event.target.files)}
+                  className="sr-only"
+                  aria-label="Select PDF files"
+                />
+              </div>
+
+              {/* Selected files list */}
+              {selectedFiles.length > 0 && (
+                <div className="space-y-2 rounded-xl border border-line bg-subtle/40 p-3">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-xs font-semibold text-ink">
+                      Selected files ({selectedFiles.length}/{MAX_BULK_FILES})
                     </span>
                     <button
                       type="button"
-                      onClick={() => setSuggestionsDismissed(true)}
-                      aria-label="Dismiss suggestions"
-                      className="text-xs text-zinc-500 hover:text-zinc-300"
+                      onClick={() => {
+                        setSelectedFiles([]);
+                        if (fileInputRef.current)
+                          fileInputRef.current.value = "";
+                      }}
+                      className="text-xs font-medium text-ink-secondary hover:text-ink"
                     >
-                      Dismiss
+                      Clear all
                     </button>
                   </div>
 
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {displayedSuggestions.map((suggestion) => (
-                      <button
-                        key={suggestion}
-                        type="button"
-                        onClick={() => handleSubmitChatQuestion(suggestion)}
-                        className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-left text-xs text-zinc-300 transition hover:border-violet-500/40 hover:bg-violet-600/10 hover:text-white"
+                  <ul className="space-y-1.5">
+                    {selectedFiles.map((file, idx) => (
+                      <li
+                        key={`${file.name}-${idx}`}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3 py-2 text-xs"
                       >
-                        {suggestion}
-                      </button>
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <IconFileText className="h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
+                          <span className="truncate font-medium text-ink">
+                            {file.name}
+                          </span>
+                          <span className="shrink-0 text-ink-muted">
+                            {formatFileSize(file.size)}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => removeSelectedFile(idx)}
+                          aria-label={`Remove ${file.name}`}
+                          className="rounded-md p-1 text-ink-muted transition hover:bg-subtle hover:text-ink"
+                        >
+                          <IconX className="h-3.5 w-3.5" />
+                        </button>
+                      </li>
                     ))}
-                  </div>
+                  </ul>
                 </div>
               )}
 
-            {/* Question input */}
-            <form onSubmit={handleAskAI} className="mt-4 flex gap-3">
-              <input
-                type="text"
-                value={chatQuestion}
-                onChange={(event) => setChatQuestion(event.target.value)}
-                placeholder="Ask something about your documents..."
-                disabled={
-                  chatSending || historyLoading || Boolean(deletingChatId)
-                }
-                className="min-w-0 flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white outline-none transition focus:border-violet-500 disabled:opacity-50"
-              />
+              {uploadError && (
+                <Alert variant="error" onDismiss={() => setUploadError("")}>
+                  {uploadError}
+                </Alert>
+              )}
 
-              {chatSending ? (
+              {uploadSuccess && (
+                <Alert
+                  variant="success"
+                  onDismiss={() => setUploadSuccess("")}
+                >
+                  {uploadSuccess}
+                </Alert>
+              )}
+
+              {bulkUploadFailures.length > 0 && (
+                <Alert variant="error">
+                  <p className="font-semibold">
+                    Some files could not be uploaded:
+                  </p>
+                  <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs">
+                    {bulkUploadFailures.map((item, idx) => (
+                      <li key={`${item.fileName}-${idx}`}>
+                        <strong>{item.fileName}:</strong> {item.message}
+                      </li>
+                    ))}
+                  </ul>
+                </Alert>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-ink-muted">
+                  Indexing runs in the background — you can continue chatting
+                  while PDFs process.
+                </p>
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  loading={uploading}
+                  disabled={selectedFiles.length === 0}
+                >
+                  {!uploading && <IconUpload className="h-4 w-4" />}
+                  <span>
+                    {uploading
+                      ? "Uploading..."
+                      : selectedFiles.length > 1
+                        ? `Upload ${selectedFiles.length} PDFs`
+                        : "Upload PDF"}
+                  </span>
+                </Button>
+              </div>
+            </form>
+          </section>
+
+          {/* Project Documents List */}
+          <section className="rounded-2xl border border-line bg-surface p-5 shadow-dp-xs sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+              <div>
+                <h2 className="text-base font-semibold text-ink">
+                  Project documents
+                </h2>
+                <p className="mt-0.5 text-xs text-ink-secondary">
+                  {documents.length === 0
+                    ? "No PDFs uploaded yet."
+                    : `${completedDocCount} of ${documents.length} ready for AI search.`}
+                </p>
+              </div>
+
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => fetchDocuments()}
+                disabled={documentsLoading}
+              >
+                <IconRefresh
+                  className={`h-3.5 w-3.5 ${documentsLoading ? "animate-spin" : ""}`}
+                />
+                <span>Refresh</span>
+              </Button>
+            </div>
+
+            <div className="mt-4 space-y-2.5 empty:hidden">
+              {retryError && (
+                <Alert variant="error" onDismiss={() => setRetryError("")}>
+                  {retryError}
+                </Alert>
+              )}
+              {retrySuccess && (
+                <Alert variant="success" onDismiss={() => setRetrySuccess("")}>
+                  {retrySuccess}
+                </Alert>
+              )}
+              {deleteError && (
+                <Alert variant="error" onDismiss={() => setDeleteError("")}>
+                  {deleteError}
+                </Alert>
+              )}
+              {deleteSuccess && (
+                <Alert
+                  variant="success"
+                  onDismiss={() => setDeleteSuccess("")}
+                >
+                  {deleteSuccess}
+                </Alert>
+              )}
+            </div>
+
+            {documentsLoading && (
+              <div className="mt-5 space-y-3">
+                {[1, 2, 3].map((i) => (
+                  <div
+                    key={i}
+                    className="flex items-center gap-3 rounded-xl border border-line p-4"
+                  >
+                    <Skeleton className="h-10 w-10 rounded-lg" />
+                    <div className="flex-1 space-y-2">
+                      <Skeleton className="h-4 w-1/3" />
+                      <Skeleton className="h-3 w-1/4" />
+                    </div>
+                    <Skeleton className="h-6 w-20 rounded-full" />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!documentsLoading && documentsError && (
+              <div className="mt-5">
+                <Alert variant="error">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span>{documentsError}</span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => fetchDocuments()}
+                    >
+                      Try again
+                    </Button>
+                  </div>
+                </Alert>
+              </div>
+            )}
+
+            {!documentsLoading && !documentsError && documents.length === 0 && (
+              <EmptyState
+                className="mt-5"
+                icon={<IconFileText className="h-6 w-6" />}
+                title="No documents uploaded yet"
+                description="Upload your first PDF above so DevPilot AI can answer questions grounded in your project documentation."
+              />
+            )}
+
+            {!documentsLoading && !documentsError && documents.length > 0 && (
+              <div className="mt-5 space-y-3">
+                {documents.map((document) => {
+                  const badge = getStageBadge(document);
+
+                  return (
+                    <div
+                      key={document._id}
+                      className="rounded-xl border border-line bg-canvas/50 p-4 transition-colors hover:border-line-strong hover:bg-surface"
+                    >
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                        <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-xs font-bold tracking-tight text-[#DC2626] dark:text-red-400">
+                            PDF
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-ink">
+                              {document.name}
+                            </p>
+
+                            <p className="mt-0.5 text-xs text-ink-secondary">
+                              {document.fileSize > 0 &&
+                                `${formatFileSize(document.fileSize)} · `}
+                              {document.totalPages > 0 &&
+                                `${document.totalPages} ${document.totalPages === 1 ? "page" : "pages"} · `}
+                              Uploaded{" "}
+                              {new Date(
+                                document.createdAt,
+                              ).toLocaleDateString()}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          <Badge
+                            variant={badge.variant}
+                            dot
+                            pulse={badge.isActive}
+                          >
+                            {badge.label}
+                          </Badge>
+
+                          {document.embeddingStatus === "completed" && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() =>
+                                setPreviewTarget({
+                                  documentId: document._id,
+                                  documentName: document.name,
+                                })
+                              }
+                            >
+                              <IconEye className="h-3.5 w-3.5" />
+                              <span>Preview</span>
+                            </Button>
+                          )}
+
+                          {document.embeddingStatus === "failed" && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              loading={Boolean(retryingIds[document._id])}
+                              onClick={() => handleRetry(document._id)}
+                            >
+                              {!retryingIds[document._id] && (
+                                <IconRefresh className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {retryingIds[document._id]
+                                  ? "Retrying..."
+                                  : "Retry"}
+                              </span>
+                            </Button>
+                          )}
+
+                          <Button
+                            size="sm"
+                            variant="danger-soft"
+                            loading={Boolean(deletingIds[document._id])}
+                            onClick={() => setDocPendingDelete(document)}
+                          >
+                            {!deletingIds[document._id] && (
+                              <IconTrash className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {deletingIds[document._id]
+                                ? "Deleting..."
+                                : "Delete"}
+                            </span>
+                          </Button>
+                        </div>
+                      </div>
+
+                      {badge.isActive && (
+                        <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+                          <div
+                            className={`h-full w-2/5 rounded-full animate-dp-progress ${badge.barColor}`}
+                          />
+                        </div>
+                      )}
+
+                      {document.embeddingStatus === "failed" &&
+                        document.processingError && (
+                          <div className="mt-3">
+                            <Alert variant="error" className="py-2 text-xs">
+                              {document.processingError}
+                            </Alert>
+                          </div>
+                        )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 2: AI CHAT (HERO EXPERIENCE)                                   */}
+      {/* ================================================================= */}
+      {activeTab === "chat" && (
+        <section className="relative flex min-h-[28rem] h-[calc(100dvh-13.5rem)] max-h-[54rem] overflow-hidden rounded-2xl border border-line bg-surface shadow-dp-sm md:min-h-[34rem] md:h-[calc(100dvh-14.5rem)]">
+          {/* Desktop Sidebar */}
+          <aside className="hidden w-64 shrink-0 border-r border-line bg-canvas/50 md:block lg:w-72">
+            {renderChatSidebarContent()}
+          </aside>
+
+          {/* Mobile Sidebar Slide-Over Drawer */}
+          {sidebarOpen && (
+            <div
+              className="fixed inset-0 z-40 flex bg-slate-950/50 backdrop-blur-[2px] animate-dp-fade md:hidden"
+              onClick={() => setSidebarOpen(false)}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Conversation history"
+            >
+              <aside
+                className="flex h-full w-72 max-w-[85vw] flex-col border-r border-line bg-elevated shadow-dp-lg animate-dp-drawer-left"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-line px-4 py-3">
+                  <span className="text-sm font-semibold text-ink">
+                    Conversations
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarOpen(false)}
+                    aria-label="Close sidebar"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted transition hover:bg-subtle hover:text-ink"
+                  >
+                    <IconX className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="flex-1 overflow-hidden">
+                  {renderChatSidebarContent()}
+                </div>
+              </aside>
+            </div>
+          )}
+
+          {/* Main Chat Column */}
+          <div className="flex min-w-0 flex-1 flex-col bg-surface">
+            {/* Chat Header Bar */}
+            <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3 sm:px-5">
+              <div className="flex min-w-0 items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={handleStopGeneration}
-                  className="rounded-xl border border-red-500/40 bg-red-500/15 px-5 py-3 text-sm font-semibold text-red-300 transition hover:bg-red-500/25"
+                  onClick={() => setSidebarOpen(true)}
+                  aria-label="Open conversations sidebar"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-ink-secondary transition hover:bg-subtle hover:text-ink md:hidden"
                 >
-                  Stop
+                  <IconSidebar className="h-4 w-4" />
                 </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={
-                    historyLoading ||
-                    Boolean(deletingChatId) ||
-                    !chatQuestion.trim()
-                  }
-                  className="rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Send
-                </button>
-              )}
-            </form>
-          </div>
-        </div>
-      </section>
 
+                <div className="min-w-0">
+                  <h2 className="truncate text-sm font-semibold text-ink sm:text-[15px]">
+                    {activeChat?.title || "New conversation"}
+                  </h2>
+                  <p className="hidden truncate text-xs text-ink-muted sm:block">
+                    {completedDocCount > 0
+                      ? `Grounded across ${completedDocCount} indexed ${completedDocCount === 1 ? "document" : "documents"}`
+                      : "Upload a PDF in Documents to enable grounded RAG answers"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {activeChatId && chatMessages.length > 0 && (
+                  <div className="relative" ref={exportMenuRef}>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={Boolean(exportingFormat)}
+                      onClick={() => setExportMenuOpen((prev) => !prev)}
+                      aria-expanded={exportMenuOpen}
+                      aria-haspopup="menu"
+                    >
+                      {!exportingFormat && (
+                        <IconDownload className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {exportingFormat
+                          ? `Exporting ${exportingFormat.toUpperCase()}...`
+                          : "Export"}
+                      </span>
+                      {!exportingFormat && (
+                        <IconChevronDown className="h-3.5 w-3.5 opacity-70" />
+                      )}
+                    </Button>
+
+                    {exportMenuOpen && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 z-20 mt-1.5 w-48 rounded-xl border border-line bg-elevated p-1.5 shadow-dp-lg animate-dp-modal"
+                      >
+                        <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+                          Export format
+                        </p>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleExportChat("md")}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink transition hover:bg-subtle"
+                        >
+                          <span>Markdown</span>
+                          <span className="font-mono text-[10px] text-ink-muted">
+                            .md
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleExportChat("pdf")}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink transition hover:bg-subtle"
+                        >
+                          <span>PDF Document</span>
+                          <span className="font-mono text-[10px] text-ink-muted">
+                            .pdf
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleExportChat("txt")}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink transition hover:bg-subtle"
+                        >
+                          <span>Plain Text</span>
+                          <span className="font-mono text-[10px] text-ink-muted">
+                            .txt
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Active background indexing notice (non-intrusive) */}
+            {activeIndexingCount > 0 && (
+              <div className="flex items-center justify-between gap-3 border-b border-line bg-[var(--blue-soft)] px-4 py-2 text-xs text-[var(--blue-text)] sm:px-5">
+                <span className="flex items-center gap-2">
+                  <IconSpinner className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {activeIndexingCount}{" "}
+                    {activeIndexingCount === 1
+                      ? "document is currently indexing"
+                      : "documents are currently indexing"}{" "}
+                    in the background.
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("documents")}
+                  className="shrink-0 font-semibold underline-offset-2 hover:underline"
+                >
+                  View status
+                </button>
+              </div>
+            )}
+
+            {/* Message Stream Scroll Area */}
+            <div
+              ref={messagesScrollRef}
+              onScroll={handleMessagesScroll}
+              className="dp-scroll flex-1 overflow-y-auto px-4 py-6 sm:px-6"
+            >
+              <div className="mx-auto max-w-3xl space-y-6">
+                {historyLoading && (
+                  <div className="space-y-5">
+                    <div className="flex justify-end">
+                      <Skeleton className="h-12 w-2/3 rounded-2xl" />
+                    </div>
+                    <div className="flex items-start gap-3">
+                      <Skeleton className="h-8 w-8 rounded-lg" />
+                      <div className="flex-1 space-y-2.5">
+                        <Skeleton className="h-4 w-3/4" />
+                        <Skeleton className="h-4 w-full" />
+                        <Skeleton className="h-4 w-5/6" />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {!historyLoading && historyHasMore && (
+                  <div className="flex justify-center pb-1">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={loadingOlder}
+                      onClick={loadOlderMessages}
+                    >
+                      {loadingOlder
+                        ? "Loading older messages..."
+                        : "Load older messages"}
+                    </Button>
+                  </div>
+                )}
+
+                {/* Empty Chat Hero */}
+                {chatMessages.length === 0 && !historyLoading && (
+                  <div className="flex flex-col items-center justify-center py-8 text-center sm:py-12">
+                    <BrandMark size="lg" />
+                    <h3 className="mt-4 text-xl font-semibold tracking-tight text-ink">
+                      Ask your documentation anything
+                    </h3>
+                    <p className="mt-1.5 max-w-md text-sm leading-6 text-ink-secondary">
+                      {completedDocCount > 0
+                        ? "DevPilot AI searches your indexed PDFs and answers with verifiable inline source citations."
+                        : "Upload and index a PDF to unlock document-grounded answers, code examples, and source previews."}
+                    </p>
+
+                    {completedDocCount === 0 && (
+                      <Button
+                        variant="primary"
+                        size="md"
+                        onClick={() => setActiveTab("documents")}
+                        className="mt-6"
+                      >
+                        <IconUpload className="h-4 w-4" />
+                        <span>Upload your first PDF</span>
+                      </Button>
+                    )}
+
+                    {/* Hero Suggested Question Cards */}
+                    {completedDocCount > 0 &&
+                      !suggestionsDismissed &&
+                      displayedSuggestions.length > 0 && (
+                        <div className="mt-8 w-full">
+                          <p className="mb-3 flex items-center justify-center gap-1.5 text-xs font-medium text-ink-muted">
+                            <IconSparkles className="h-3.5 w-3.5 text-[#0D9488] dark:text-[#2DD4BF]" />
+                            <span>Suggested questions to get started</span>
+                          </p>
+                          <div className="grid grid-cols-1 gap-2.5 text-left sm:grid-cols-2">
+                            {displayedSuggestions.map((suggestion) => (
+                              <button
+                                key={suggestion}
+                                type="button"
+                                onClick={() =>
+                                  handleSubmitChatQuestion(suggestion)
+                                }
+                                className="group flex items-start justify-between gap-3 rounded-xl border border-line bg-canvas/60 px-4 py-3 text-left text-sm leading-5 text-ink transition-all duration-150 hover:border-[var(--teal-border)] hover:bg-[var(--teal-soft)]/60"
+                              >
+                                <span className="line-clamp-2">
+                                  {suggestion}
+                                </span>
+                                <IconArrowRight className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted transition-all group-hover:translate-x-0.5 group-hover:text-[var(--teal-text)]" />
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                  </div>
+                )}
+
+                {/* Messages */}
+                {chatMessages.map((message, index) => {
+                  const isUser = message.role === "user";
+
+                  if (isUser) {
+                    return (
+                      <div
+                        key={message._id || message.clientId || index}
+                        className="flex flex-col items-end animate-dp-slide-up"
+                      >
+                        <div className="max-w-[85%] rounded-2xl rounded-tr-md border border-[var(--brand-border)] bg-[var(--brand-soft)] px-4 py-3 text-[14.5px] leading-6 text-ink sm:max-w-[78%]">
+                          <p className="whitespace-pre-wrap break-words">
+                            {message.content}
+                          </p>
+                        </div>
+
+                        {message.failed && (
+                          <div className="mt-2 flex items-center gap-2.5 text-xs">
+                            <span className="text-[#DC2626] dark:text-red-400">
+                              {message.stopped
+                                ? "Response stopped."
+                                : "Failed to get an AI response."}
+                            </span>
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              onClick={() =>
+                                handleSubmitChatQuestion(
+                                  message.content,
+                                  message.clientId,
+                                )
+                              }
+                              disabled={chatSending || historyLoading}
+                            >
+                              <IconRefresh className="h-3 w-3" />
+                              <span>Retry</span>
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  /* Assistant message — clean editorial layout */
+                  return (
+                    <div
+                      key={message._id || message.clientId || index}
+                      className="flex items-start gap-3 animate-dp-slide-up sm:gap-3.5"
+                    >
+                      <div className="mt-0.5 shrink-0">
+                        <BrandMark size="sm" />
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-ink">
+                              DevPilot AI
+                            </span>
+
+                            {message.streaming && (
+                              <span className="inline-flex items-center gap-1.5 text-xs text-ink-muted">
+                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#0D9488] dark:bg-[#2DD4BF]" />
+                                {streamingStatus === "retrieving"
+                                  ? "Searching documents..."
+                                  : "Generating..."}
+                              </span>
+                            )}
+                          </div>
+
+                          {!message.streaming && message.content && (
+                            <CopyMessageButton text={message.content} />
+                          )}
+                        </div>
+
+                        {message.streaming && !message.content ? (
+                          <div className="space-y-2.5 pt-1">
+                            <p className="text-sm text-ink-secondary">
+                              {streamingStatus === "retrieving"
+                                ? "Searching workspace documents for relevant context..."
+                                : "Synthesizing answer..."}
+                            </p>
+                            <div className="space-y-2">
+                              <Skeleton className="h-3.5 w-5/6" />
+                              <Skeleton className="h-3.5 w-3/5" />
+                            </div>
+                          </div>
+                        ) : (
+                          <MarkdownRenderer
+                            content={message.content}
+                            sources={message.sources}
+                            streaming={Boolean(message.streaming)}
+                            onSourceClick={(source) => setPreviewTarget(source)}
+                          />
+                        )}
+
+                        {/* Source Citations Grid */}
+                        {!message.streaming && message.sources?.length > 0 && (
+                          <div className="mt-4 border-t border-line pt-3.5">
+                            <p className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
+                              <IconBookOpen className="h-3.5 w-3.5 text-[#0D9488] dark:text-[#2DD4BF]" />
+                              <span>
+                                Sources ({message.sources.length}) · click to
+                                preview
+                              </span>
+                            </p>
+
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {message.sources.map((source) => (
+                                <button
+                                  key={`${source.documentId}-${source.chunkIndex}`}
+                                  type="button"
+                                  onClick={() => setPreviewTarget(source)}
+                                  className="group rounded-xl border border-line bg-canvas/60 p-3 text-left transition-all duration-150 hover:border-[var(--teal-border)] hover:bg-surface hover:shadow-dp-xs"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="inline-flex items-center rounded-md border border-[var(--teal-border)] bg-[var(--teal-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--teal-text)]">
+                                      Source {source.sourceNumber}
+                                    </span>
+
+                                    <div className="flex items-center gap-2 text-[11px] text-ink-muted">
+                                      {Number.isInteger(source.pageNumber) && (
+                                        <span>p. {source.pageNumber}</span>
+                                      )}
+                                      {typeof source.score === "number" && (
+                                        <span className="font-medium text-ink-secondary">
+                                          {Math.round(source.score * 100)}% match
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <p className="mt-2 truncate text-xs font-semibold text-ink group-hover:text-[#0F766E] dark:group-hover:text-[#5EEAD4]">
+                                    {source.documentName || "Unknown document"}
+                                  </p>
+
+                                  {source.snippet && (
+                                    <p className="mt-1 line-clamp-2 text-xs leading-4 text-ink-secondary">
+                                      {source.snippet}
+                                    </p>
+                                  )}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Bottom Dock: Error + Follow-ups + Composer */}
+            <div className="border-t border-line bg-canvas/40 px-4 pb-3.5 pt-3 sm:px-6">
+              <div className="mx-auto max-w-3xl space-y-2.5">
+                {chatError && (
+                  <Alert
+                    variant="error"
+                    onDismiss={() => setChatError("")}
+                    className="py-2 text-xs"
+                  >
+                    {chatError}
+                  </Alert>
+                )}
+
+                {/* Follow-up suggestions (when conversation already has messages) */}
+                {!chatSending &&
+                  !historyLoading &&
+                  chatMessages.length > 0 &&
+                  displayedSuggestions.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted">
+                        <IconSparkles className="h-3 w-3 text-[#0D9488] dark:text-[#2DD4BF]" />
+                        Follow-up:
+                      </span>
+                      {displayedSuggestions.map((suggestion) => (
+                        <button
+                          key={suggestion}
+                          type="button"
+                          onClick={() => handleSubmitChatQuestion(suggestion)}
+                          className="rounded-full border border-line bg-surface px-3 py-1 text-xs font-medium text-ink-secondary transition hover:border-[var(--teal-border)] hover:bg-[var(--teal-soft)] hover:text-[var(--teal-text)]"
+                        >
+                          {suggestion}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setSuggestionsDismissed(true)}
+                        aria-label="Dismiss suggestions"
+                        title="Dismiss suggestions"
+                        className="ml-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full text-ink-muted transition hover:bg-subtle hover:text-ink"
+                      >
+                        <IconX className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+
+                {/* Modern Composer */}
+                <form
+                  onSubmit={handleAskAI}
+                  className="flex items-end gap-2 rounded-2xl border border-line bg-surface p-2 shadow-dp-xs transition-colors focus-within:border-[#4F46E5] focus-within:ring-2 focus-within:ring-[#4F46E5]/15"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("documents")}
+                    title="Manage or upload PDF documents"
+                    aria-label="Upload PDF documents"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-ink-secondary transition hover:bg-subtle hover:text-ink"
+                  >
+                    <IconPaperclip className="h-4 w-4" />
+                  </button>
+
+                  <textarea
+                    ref={textareaRef}
+                    rows={1}
+                    value={chatQuestion}
+                    onChange={(event) => setChatQuestion(event.target.value)}
+                    onKeyDown={handleComposerKeyDown}
+                    placeholder="Ask anything about your documents..."
+                    disabled={
+                      chatSending || historyLoading || Boolean(deletingChatId)
+                    }
+                    className="dp-scroll max-h-36 min-h-[36px] min-w-0 flex-1 resize-none bg-transparent py-2 text-sm leading-5 text-ink placeholder:text-ink-muted outline-none disabled:opacity-50"
+                  />
+
+                  {chatSending ? (
+                    <Button
+                      type="button"
+                      variant="danger-soft"
+                      size="sm"
+                      onClick={handleStopGeneration}
+                      className="h-9 rounded-xl px-3.5"
+                    >
+                      <IconStop className="h-3.5 w-3.5" />
+                      <span>Stop</span>
+                    </Button>
+                  ) : (
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      disabled={
+                        historyLoading ||
+                        Boolean(deletingChatId) ||
+                        !chatQuestion.trim()
+                      }
+                      className="h-9 rounded-xl px-3.5"
+                    >
+                      <IconSend className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Send</span>
+                    </Button>
+                  )}
+                </form>
+
+                <p className="text-center text-[11px] text-ink-muted">
+                  Enter to send · Shift+Enter for newline · Answers cite your
+                  uploaded workspace PDFs
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Accessible Modals (replacing browser alert/confirm/prompt) */}
+      <ConfirmDialog
+        open={Boolean(docPendingDelete)}
+        onClose={() => setDocPendingDelete(null)}
+        onConfirm={confirmDeleteDocument}
+        loading={
+          docPendingDelete ? Boolean(deletingIds[docPendingDelete._id]) : false
+        }
+        title="Delete document?"
+        description={
+          docPendingDelete
+            ? `Are you sure you want to delete "${docPendingDelete.name}"? This will also remove its indexed vectors from search.`
+            : ""
+        }
+        confirmLabel="Delete document"
+      />
+
+      <RenameDialog
+        open={Boolean(chatPendingRename)}
+        onClose={() => setChatPendingRename(null)}
+        onSubmit={submitRenameChat}
+        initialValue={chatPendingRename?.title || "New Chat"}
+        loading={
+          chatPendingRename
+            ? renamingChatId === chatPendingRename._id
+            : false
+        }
+      />
+
+      <ConfirmDialog
+        open={Boolean(chatPendingDelete)}
+        onClose={() => setChatPendingDelete(null)}
+        onConfirm={confirmDeleteChat}
+        loading={
+          chatPendingDelete
+            ? deletingChatId === chatPendingDelete._id
+            : false
+        }
+        title="Delete conversation?"
+        description={
+          chatPendingDelete
+            ? `Are you sure you want to delete "${chatPendingDelete.title || "New Chat"}"? All messages in this conversation will be permanently removed.`
+            : ""
+        }
+        confirmLabel="Delete conversation"
+      />
+
+      {/* Document Preview Slide-Over Drawer */}
       <DocumentPreviewDrawer
         previewTarget={previewTarget}
         onClose={() => setPreviewTarget(null)}
+      />
+
+      {/* Workspace Rename & Delete Modals */}
+      <RenameDialog
+        open={workspaceRenameOpen}
+        onClose={() => setWorkspaceRenameOpen(false)}
+        onSubmit={handleRenameWorkspace}
+        initialValue={workspace?.name || ""}
+        title="Rename workspace"
+        label="Workspace name"
+        placeholder="e.g. API Architecture Docs"
+        emptyError="Workspace name cannot be empty."
+        submitLabel="Save name"
+        maxLength={100}
+        loading={workspaceRenaming}
+      />
+
+      <ConfirmDialog
+        open={workspaceDeleteOpen}
+        onClose={() => setWorkspaceDeleteOpen(false)}
+        onConfirm={handleDeleteWorkspace}
+        loading={workspaceDeleting}
+        title={
+          workspace?.isDeleting
+            ? "Retry workspace deletion?"
+            : "Delete workspace?"
+        }
+        description={`Permanently delete "${workspace?.name || "this workspace"}"? This will remove all uploaded documents, indexed Pinecone vectors, and chat conversations in this workspace. Historical token usage records are retained as "Deleted workspace". This action cannot be undone.`}
+        confirmLabel={
+          workspaceDeleting
+            ? "Deleting..."
+            : workspace?.isDeleting
+              ? "Retry delete"
+              : "Delete workspace"
+        }
       />
     </div>
   );

@@ -2,7 +2,7 @@ import mongoose from "mongoose";
 
 const workspaceSchema = new mongoose.Schema(
     {
-        name:{
+        name: {
             type: String,
             required: true,
             trim: true
@@ -18,6 +18,16 @@ const workspaceSchema = new mongoose.Schema(
             type: mongoose.Schema.Types.ObjectId,
             ref: "User",
             required: true
+        },
+
+        isDeleting: {
+            type: Boolean,
+            default: false
+        },
+
+        deletionStartedAt: {
+            type: Date,
+            default: null
         }
     },
     {
@@ -28,6 +38,6 @@ const workspaceSchema = new mongoose.Schema(
 const workspaceModel = mongoose.model(
     "Workspace",
     workspaceSchema
-)
+);
 
 export default workspaceModel;

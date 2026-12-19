@@ -187,6 +187,23 @@ export const renameChat = async (req, res) => {
             });
         }
 
+        const workspace = await Workspace.findOne({
+            _id: chat.workspace,
+            owner: userId
+        }).select("_id isDeleting");
+
+        if (!workspace) {
+            return res.status(404).json({
+                message: "Workspace not found"
+            });
+        }
+
+        if (workspace.isDeleting) {
+            return res.status(409).json({
+                message: "Cannot rename conversation while workspace deletion is in progress"
+            });
+        }
+
         if (chat.title !== normalizedTitle) {
             chat.title = normalizedTitle;
             await chat.save();
