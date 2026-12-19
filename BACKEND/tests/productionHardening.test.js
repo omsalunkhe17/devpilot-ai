@@ -13,7 +13,13 @@ const backendRoot = path.resolve("BACKEND");
 const importBackend = (relPath) =>
     import(pathToFileURL(path.join(backendRoot, relPath)).href);
 
-const { default: app } = await importBackend("src/app.js");
+const { default: app, normalizeFrontendUrl: normalizeAppOrigin } =
+    await importBackend("src/app.js");
+const {
+    getClearCookieOptions,
+    getCookieOptions,
+    normalizeFrontendUrl: normalizeAuthOrigin
+} = await importBackend("src/controllers/auth.controller.js");
 const { globalErrorHandler } = await importBackend(
     "src/middleware/security.middleware.js"
 );
@@ -168,5 +174,118 @@ describe("Final production hardening (mocked / local Express)", () => {
                 }),
             /http or https/
         );
+    });
+
+    it("uses SameSite=None/Secure cookies in production, Lax/non-Secure in dev, and matching clear options", async () => {
+        const prevEnv = process.env.NODE_ENV;
+        const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+
+        try {
+            process.env.NODE_ENV = "production";
+            assert.deepEqual(getCookieOptions(), {
+                httpOnly: true,
+                secure: true,
+                sameSite: "none",
+                path: "/",
+                maxAge: sevenDaysMs
+            });
+            assert.deepEqual(getClearCookieOptions(), {
+                httpOnly: true,
+                secure: true,
+                sameSite: "none",
+                path: "/"
+            });
+
+            const prodLogoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+                method: "POST"
+            });
+            assert.equal(prodLogoutRes.status, 200);
+            const prodSetCookie = prodLogoutRes.headers.get("set-cookie") || "";
+            assert.match(prodSetCookie, /token=;/);
+            assert.match(prodSetCookie, /HttpOnly/i);
+            assert.match(prodSetCookie, /Secure/i);
+            assert.match(prodSetCookie, /SameSite=None/i);
+            assert.match(prodSetCookie, /Path=\//i);
+
+            process.env.NODE_ENV = "development";
+            assert.deepEqual(getCookieOptions(), {
+                httpOnly: true,
+                secure: false,
+                sameSite: "lax",
+                path: "/",
+                maxAge: sevenDaysMs
+            });
+            assert.deepEqual(getClearCookieOptions(), {
+                httpOnly: true,
+                secure: false,
+                sameSite: "lax",
+                path: "/"
+            });
+
+            const devLogoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+                method: "POST"
+            });
+            assert.equal(devLogoutRes.status, 200);
+            const devSetCookie = devLogoutRes.headers.get("set-cookie") || "";
+            assert.match(devSetCookie, /token=;/);
+            assert.match(devSetCookie, /HttpOnly/i);
+            assert.doesNotMatch(devSetCookie, /;\s*Secure/i);
+            assert.match(devSetCookie, /SameSite=Lax/i);
+            assert.match(devSetCookie, /Path=\//i);
+        } finally {
+            process.env.NODE_ENV = prevEnv;
+        }
+    });
+
+    it("normalizes FRONTEND_URL consistently across app.js CORS and auth.controller.js", async () => {
+        for (const fn of [normalizeAppOrigin, normalizeAuthOrigin]) {
+            assert.equal(
+                fn("  https://devpilot-ai-gamma.vercel.app///  "),
+                "https://devpilot-ai-gamma.vercel.app"
+            );
+            assert.equal(
+                fn("https://devpilot-ai-gamma.vercel.app/"),
+                "https://devpilot-ai-gamma.vercel.app"
+            );
+            assert.equal(
+                fn("   "),
+                "http://localhost:5173"
+            );
+            assert.equal(fn(undefined), "http://localhost:5173");
+        }
+
+        const prevFrontendUrl = process.env.FRONTEND_URL;
+        process.env.FRONTEND_URL = "  https://devpilot-ai-gamma.vercel.app///  ";
+        let corsServer;
+        try {
+            const appUrl =
+                pathToFileURL(path.join(backendRoot, "src/app.js")).href +
+                `?corsTest=${Date.now()}`;
+            const { default: prodApp } = await import(appUrl);
+            corsServer = prodApp.listen(0);
+            const corsBaseUrl = `http://127.0.0.1:${corsServer.address().port}`;
+
+            const res = await fetch(`${corsBaseUrl}/health`, {
+                headers: {
+                    Origin: "https://devpilot-ai-gamma.vercel.app"
+                }
+            });
+            assert.equal(res.status, 200);
+            assert.equal(
+                res.headers.get("access-control-allow-origin"),
+                "https://devpilot-ai-gamma.vercel.app"
+            );
+            assert.equal(
+                res.headers.get("access-control-allow-credentials"),
+                "true"
+            );
+        } finally {
+            if (corsServer) corsServer.close();
+            if (prevFrontendUrl === undefined) {
+                delete process.env.FRONTEND_URL;
+            } else {
+                process.env.FRONTEND_URL = prevFrontendUrl;
+            }
+        }
     });
 });

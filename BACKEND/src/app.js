@@ -36,10 +36,14 @@ if (typeof process.env.TRUST_PROXY === "string" && process.env.TRUST_PROXY.trim(
     app.set("trust proxy", 1);
 }
 
+export const normalizeFrontendUrl = (value) =>
+    (typeof value === "string" ? value.trim() : "").replace(/\/+$/, "") ||
+    "http://localhost:5173";
+
 app.use(securityHeaders);
 app.use(
     cors({
-        origin: process.env.FRONTEND_URL || "http://localhost:5173",
+        origin: normalizeFrontendUrl(process.env.FRONTEND_URL),
         credentials: true
     })
 );

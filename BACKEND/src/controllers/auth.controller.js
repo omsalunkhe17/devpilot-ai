@@ -18,30 +18,31 @@ const hashToken = (token) => {
     return createHash("sha256").update(token).digest("hex");
 };
 
+export const normalizeFrontendUrl = (value) =>
+    (typeof value === "string" ? value.trim() : "").replace(/\/+$/, "") ||
+    "http://localhost:5173";
+
 const getFrontendBaseUrl = () => {
-    return (process.env.FRONTEND_URL || "http://localhost:5173").replace(
-        /\/+$/,
-        ""
-    );
+    return normalizeFrontendUrl(process.env.FRONTEND_URL);
 };
 
-const getCookieOptions = () => {
+export const getCookieOptions = () => {
     const isProduction = process.env.NODE_ENV === "production";
     return {
         httpOnly: true,
         secure: isProduction,
-        sameSite: "lax",
+        sameSite: isProduction ? "none" : "lax",
         path: "/",
         maxAge: SESSION_TTL_SECONDS * 1000
     };
 };
 
-const getClearCookieOptions = () => {
+export const getClearCookieOptions = () => {
     const isProduction = process.env.NODE_ENV === "production";
     return {
         httpOnly: true,
         secure: isProduction,
-        sameSite: "lax",
+        sameSite: isProduction ? "none" : "lax",
         path: "/"
     };
 };
