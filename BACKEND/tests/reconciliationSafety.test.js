@@ -22,7 +22,11 @@ const { default: PendingTurnRollback } = await importBackend(
 );
 const {
     LEASE_LOSS_CLEANUP_REASON,
+    enqueuePendingTurnRollback,
     enqueuePendingVectorCleanup,
+    markVectorCleanupCompleted,
+    markVectorCleanupFailed,
+    processPendingTurnRollbacks,
     processPendingVectorCleanups,
     startReconciliationLoop
 } = await importBackend("src/services/vectorCleanupReconciliation.service.js");
@@ -330,5 +334,76 @@ describe("Reconciliation safety, stale claim recovery & index definitions (mocke
             ),
             "PendingVectorCleanup schema must index status + processingStartedAt for stale recovery"
         );
+    });
+
+    it("8. reconciliation findOneAndUpdate calls use returnDocument: 'after' instead of deprecated new option", async () => {
+        const capturedOpts = [];
+        const wrapOpts = (model) => {
+            const orig = model.findOneAndUpdate;
+            return {
+                ...model,
+                findOneAndUpdate: async (q, update, opts = {}) => {
+                    capturedOpts.push(opts);
+                    return orig(q, update, opts);
+                }
+            };
+        };
+
+        const docId = oid();
+        const wsId = oid();
+        const userId = oid();
+        const rollbacks = [];
+        const wrappedCleanupModel = wrapOpts(cleanupModel);
+        const wrappedRollbackModel = wrapOpts(makeModelMock(() => rollbacks));
+
+        await enqueuePendingVectorCleanup({
+            documentId: docId,
+            workspaceId: wsId,
+            reason: "workspace_deleting",
+            model: wrappedCleanupModel
+        });
+        await processPendingVectorCleanups({
+            model: wrappedCleanupModel,
+            docModel,
+            wsModel,
+            deleteVectorsFn: async () => {}
+        });
+        await markVectorCleanupFailed({
+            documentId: docId,
+            error: new Error("transient"),
+            model: wrappedCleanupModel
+        });
+        await markVectorCleanupCompleted({
+            documentId: docId,
+            model: wrappedCleanupModel
+        });
+        await enqueuePendingTurnRollback({
+            turnId: "turn-1",
+            workspaceId: wsId,
+            userId,
+            chatId: oid(),
+            model: wrappedRollbackModel
+        });
+        await processPendingTurnRollbacks({
+            rollbackModel: wrappedRollbackModel,
+            usageModel: { deleteOne: async () => ({}) },
+            messageModel: { deleteMany: async () => ({}) },
+            chatModel: { deleteOne: async () => ({}), findOneAndUpdate: async () => null }
+        });
+
+        assert.ok(capturedOpts.length >= 6);
+        let afterCount = 0;
+        for (const opts of capturedOpts) {
+            assert.equal(
+                "new" in opts,
+                false,
+                `unexpected deprecated new option: ${JSON.stringify(opts)}`
+            );
+            if ("returnDocument" in opts) {
+                assert.equal(opts.returnDocument, "after");
+                afterCount += 1;
+            }
+        }
+        assert.ok(afterCount >= 6);
     });
 });

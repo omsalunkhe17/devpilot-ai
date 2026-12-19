@@ -106,7 +106,7 @@ export const processChatSummaryJob = async (chatId) => {
             }
         },
         {
-            new: true
+            returnDocument: "after"
         }
     );
 

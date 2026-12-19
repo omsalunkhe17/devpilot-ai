@@ -142,7 +142,7 @@ export const updateWorkspace = async (req, res) => {
                 isDeleting: { $ne: true }
             },
             { $set: updates },
-            { new: true }
+            { returnDocument: "after" }
         );
 
         if (!workspace) {

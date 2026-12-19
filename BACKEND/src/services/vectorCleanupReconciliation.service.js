@@ -51,7 +51,7 @@ export const enqueuePendingVectorCleanup = async ({
                 attemptCount: 0
             }
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
     );
 };
 
@@ -75,7 +75,7 @@ export const markVectorCleanupCompleted = async ({
                 completedAt: new Date()
             }
         },
-        { new: true }
+        { returnDocument: "after" }
     );
 };
 
@@ -106,7 +106,7 @@ export const markVectorCleanupFailed = async ({
                 lockedBy: null
             }
         },
-        { new: true }
+        { returnDocument: "after" }
     );
 };
 
@@ -169,7 +169,7 @@ export const processPendingVectorCleanups = async ({
                 },
                 $inc: { attemptCount: 1 }
             },
-            { new: true }
+            { returnDocument: "after" }
         );
 
         if (!record) {
@@ -272,7 +272,7 @@ export const enqueuePendingTurnRollback = async ({
                 attemptCount: 0
             }
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
     );
 };
 
@@ -291,7 +291,7 @@ export const processPendingTurnRollbacks = async ({
         const record = await rollbackModel.findOneAndUpdate(
             { status: "pending" },
             { $inc: { attemptCount: 1 } },
-            { new: true }
+            { returnDocument: "after" }
         );
 
         if (!record) break;

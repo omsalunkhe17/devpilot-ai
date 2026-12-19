@@ -232,7 +232,7 @@ export const verifyEmail = async (req, res) => {
                 }
             },
             {
-                new: true
+                returnDocument: "after"
             }
         );
 
@@ -441,7 +441,7 @@ export const googleAuth = async (req, res) => {
                         }
                     },
                     {
-                        new: true
+                        returnDocument: "after"
                     }
                 );
 
@@ -479,7 +479,7 @@ export const googleAuth = async (req, res) => {
                     }
                 },
                 {
-                    new: true
+                    returnDocument: "after"
                 }
             );
 
@@ -672,7 +672,7 @@ export const resetPassword = async (req, res) => {
                 }
             },
             {
-                new: true
+                returnDocument: "after"
             }
         );
 

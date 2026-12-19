@@ -688,7 +688,7 @@ export const retryDocumentIndexing = async (req, res) => {
                     }
                 },
                 {
-                    new: true
+                    returnDocument: "after"
                 }
             )
             .select("-extractedText -pages");
