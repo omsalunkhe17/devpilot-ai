@@ -41,10 +41,12 @@ export const verifyGoogleIdToken = async (idToken) => {
       audience: clientId,
     });
   } catch (verificationError) {
-    console.error(
-      "[Google OAuth] Token verification failed:",
-      verificationError.message,
-    );
+    console.error("[Google OAuth] Verification diagnostics:", {
+      error: verificationError.message,
+      configuredClientIdLength: clientId.length,
+      configuredClientIdSuffix: clientId.slice(-30),
+      configuredClientIdPrefix: clientId.slice(0, 12),
+    });
 
     const error = new Error("Invalid or expired Google credential");
     error.statusCode = 401;
