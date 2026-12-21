@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { BrandLogo } from "./BrandLogo.jsx";
+import SiteFooter from "./SiteFooter.jsx";
 import ThemeToggle from "./ThemeToggle.jsx";
 
 function AuthLayout({ title, subtitle, children, footer }) {
@@ -37,9 +38,7 @@ function AuthLayout({ title, subtitle, children, footer }) {
             </div>
           )}
 
-          <p className="mt-6 text-center text-xs text-ink-muted">
-            Document intelligence &amp; RAG workspace for engineering teams.
-          </p>
+          <SiteFooter compact />
         </div>
       </main>
     </div>

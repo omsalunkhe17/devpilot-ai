@@ -21,8 +21,11 @@ import VerifyEmail from "./features/auth/VerifyEmail.jsx";
 import WorkspaceDashboard from "./features/workspaces/WorkspaceDashboard.jsx";
 import WorkspacePage from "./features/workspaces/WorkspacePage.jsx";
 import UsageDashboard from "./features/usage/UsageDashboard.jsx";
+import PrivacyPolicy from "./features/legal/PrivacyPolicy.jsx";
+import TermsOfService from "./features/legal/TermsOfService.jsx";
 import api from "./services/api.js";
 import { BrandLogo, BrandMark } from "./components/BrandLogo.jsx";
+import SiteFooter from "./components/SiteFooter.jsx";
 import ThemeToggle from "./components/ThemeToggle.jsx";
 import {
   IconBarChart,
@@ -102,7 +105,7 @@ function ProtectedLayout() {
     }`;
 
   return (
-    <div className="min-h-screen bg-canvas text-ink">
+    <div className="flex min-h-screen flex-col bg-canvas text-ink">
       <header className="sticky top-0 z-30 border-b border-line bg-surface/90 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           {/* Left: Brand + Primary Nav */}
@@ -227,9 +230,11 @@ function ProtectedLayout() {
         )}
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
         <Outlet />
       </main>
+
+      <SiteFooter />
     </div>
   );
 }
@@ -242,6 +247,8 @@ function AppRoutes() {
       <Route path="/verify-email/:token" element={<VerifyEmail />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password/:token" element={<ResetPassword />} />
+      <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+      <Route path="/terms" element={<TermsOfService />} />
 
       <Route element={<ProtectedLayout />}>
         <Route path="/" element={<WorkspaceDashboard />} />
